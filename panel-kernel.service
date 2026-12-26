@@ -1,0 +1,13 @@
+[Unit]
+Description=Panel Kernel Baru
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/panel-kernel
+EnvironmentFile=/opt/panel-kernel/.env
+ExecStart=/opt/panel-kernel/venv/bin/python3 dashboard.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

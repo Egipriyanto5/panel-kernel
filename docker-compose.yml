@@ -1,0 +1,14 @@
+services:
+  panel-kernel:
+    build: .
+    container_name: panel-kernel
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # di dalam container bind semua interface container saja;
+      # port di host hanya dibuka ke localhost (lihat ports)
+      DASHBOARD_BIND: "0.0.0.0"
+    ports:
+      - "127.0.0.1:18084:18084"
+    volumes:
+      - ./data:/app/data
