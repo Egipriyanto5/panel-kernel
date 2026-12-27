@@ -128,7 +128,7 @@ function kartu(a){
  <div>Tugas 24 jam ${a.hari_ini}/${max||"∞"}${max?" ("+Math.round(pct)+"%)":""}</div>
  <div class="bar"><i style="width:${pct}%"></i></div>
  <div class="boxes"><div class="box"><div class="k">Q review</div><b>${a.queue}</b></div>
- <div class="box"><div class="k">Sisa target</div><b>${max?Math.max(0,max-a.hari_ini):"∞"}</b></div>
+ <div class="box"><div class="k">Sisa target</div><b>${a.sisa_target===null||a.sisa_target===undefined?"∞":a.sisa_target}</b></div>
  <div class="box"><div class="k">Disetujui</div><b>${a.approved>=0?a.approved:"-"}</b></div>
  <div class="box"><div class="k">Penghasilan hari ini</div><b>$${(a.earn_today||0).toFixed(4)}</b></div>
  <div class="box"><div class="k">Follow / Like hari ini</div><b>${a.follow_hari_ini||0} / ${a.like_hari_ini||0}</b></div>
@@ -227,7 +227,8 @@ function tabRiwayat(){
    const n=k==="semua"?data.events.length
      :data.events.filter(e=>(e.kategori||"sistem")===k).length;
    return `<button class="chip ${riwayatFilter===k?"on":""}"
-     onclick="riwayatFilter='${k}';gambar(true)">${label} <span class="count">${n}</span></button>`;}).join("")}</div>
+     onclick="riwayatFilter='${k}';gambar(true)">${label} <span class="count">${n}</span></button>`;}).join("")}
+   <button class="stop" onclick="if(confirm('Reset semua log Riwayat? Akun, setting, saldo, dan Log WD tidak ikut terhapus.'))aksi('reset_riwayat')">RESET RIWAYAT</button></div>
  <div class="panel">${list.length?list.map(e=>
   `<div style="padding:7px 0;border-bottom:1px solid var(--line)">
    <span class="kecil">${new Date(e.time*1000).toLocaleString("id-ID")}</span>
@@ -699,7 +700,8 @@ class Handler(BaseHTTPRequestHandler):
                       "refresh_wallet": lambda: ENGINE.refresh_wallet(nama),
                       "wd_manual": lambda: ENGINE.wd_manual(nama),
                       "hapus_semua": ENGINE.hapus_semua,
-                      "reset_setting": ENGINE.reset_settings}.get(aksi)
+                      "reset_setting": ENGINE.reset_settings,
+                      "reset_riwayat": ENGINE.reset_riwayat}.get(aksi)
                 if not fn:
                     return self._json({"pesan": "Aksi tidak dikenal."}, 400)
                 return self._json({"pesan": fn()})

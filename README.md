@@ -86,7 +86,7 @@ panel) — sekarang ditangani retry + log jelas, bukan macet diam.
   total** (worker berhenti, tidak auto-restart, tidak ikut
   Jalankan Semua), recheck manual saja.
   429 bukan suspend (istirahat 6 jam).
-- Hanya tugas sisa (`left`) > 500, follow+like reward tertinggi; cari s.d. 25 halaman (cache 45 dtk antar akun) kalau halaman awal habis. Kartu **Q review** = submitted nunggu review (kedaluwarsa 2 jam), bukan antrean belum dikerjakan.
+- Semua tugas follow+like IG valid boleh diambil berapa pun sisa (`left`)-nya (filter left>500 dihapus 27 Des); cari s.d. 25 halaman (cache 45 dtk antar akun) kalau halaman awal habis oleh tugas yang sudah dikerjakan/diblokir. Kartu **Q review** = submitted nunggu review (kedaluwarsa 2 jam), bukan antrean belum dikerjakan.
 - **Auto WD** > $0.10 ke wallet USDT BEP20 terdaftar di pr.social;
   intent disimpan sebelum POST, status unknown tidak di-submit ulang.
 - State `data/state.json` tulis atomik (tmp+rename) + backup `.bak`.
@@ -139,7 +139,7 @@ password proxy lama tidak ikut dan harus diisi ulang di Setting).
 - **Akun / Feedback / Suspend** — card akun, Jalankan/Stop,
   COBA LAGI (recheck manual), Ganti IP, Reset Parkir, Hapus.
 - **Log WD** — catatan withdraw otomatis.
-- **Riwayat** — filter Semua/Sukses/Error/Feedback/Suspend/WD/Sistem.
+- **Riwayat** — filter Semua/Sukses/Error/Feedback/Suspend/WD/Sistem; tombol **RESET RIWAYAT** menghapus log riwayat saja (akun/setting/saldo/Log WD tetap). Sisa target kartu = cap 24 jam − tugas 24 jam (akun baru mulai = cap penuh).
 - **Biaya Kernel** — sesi + `creditsUsed` tercatat per akun dan
   sisa perkiraan dari saldo Wallet yang diisi manual. Saldo total
   Kernel hanya ada di dashboard kernel.dev (Wallet); API tidak bisa

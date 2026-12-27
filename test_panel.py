@@ -1962,9 +1962,10 @@ def test_stuck_cek_tugas_blokir_akun_lain():
 
 
 def test_antrean_q_basi_dan_cari_tugas_dalam():
-    # Regresi 26 Des: Q 16-18 tapi follow 0, status tidak ada
-    # tugas >500. Q basi harus kedaluwarsa, claimed/queue lama
-    # tidak diblokir ulang tiap restart, dan fetch cari >9 halaman.
+    # Regresi 26 Des: Q 16-18 tapi follow 0. Q basi harus
+    # kedaluwarsa, claimed/queue lama tidak diblokir ulang tiap
+    # restart, dan fetch cari >9 halaman kalau halaman awal habis
+    # oleh tugas terlarang (filter left>500 sudah dihapus 27 Des).
     now = time.time()
     a = eng.new_account("akun_q")
     a["queue"] = [1, 2, 3]
@@ -1982,7 +1983,7 @@ def test_antrean_q_basi_dan_cari_tugas_dalam():
     cek("restart tidak memperpanjang blokir claimed/queue",
         777 not in eng.blocked_ids(a, now)
         and 778 not in eng.blocked_ids(a, now))
-    # Halaman 1-12 semua left<=500 / terlarang, halaman 13 bersih.
+    # Halaman 1-12 semua terlarang, halaman 13 bersih left kecil.
     pr = eng.PrClient(dict(eng.DEFAULT_SETTINGS, jenis_tugas="follow"))
     panggilan = []
     def fake_get(akun, path, referer="/tasks"):
@@ -1993,17 +1994,19 @@ def test_antrean_q_basi_dan_cari_tugas_dalam():
                      "left": 100, "reward": 1} for i in range(3)]
         elif page == 13:
             rows = [{"id": 9999, "target": "target_bersih",
-                     "left": 900, "reward": 1}]
+                     "left": 3, "reward": 1}]
         else:
             rows = []
         return {"list": {"rows": rows}}
     pr._get = fake_get
-    hasil = pr.fetch_tasks({"nama": "akun_q"}, set())
+    terlarang = {page * 10 + i for page in range(1, 13)
+                 for i in range(3)}
+    hasil = pr.fetch_tasks({"nama": "akun_q"}, terlarang)
     cek("fetch cari tugas bersih lewat 9 halaman",
         [t["row"]["id"] for t in hasil] == [9999]
         and pr.last_fetch_info["halaman"] == 13)
     n = len(panggilan)
-    hasil2 = pr.fetch_tasks({"nama": "akun_q2"}, set())
+    hasil2 = pr.fetch_tasks({"nama": "akun_q2"}, terlarang)
     cek("halaman tugas di-cache antar akun, tidak fetch ulang",
         [t["row"]["id"] for t in hasil2] == [9999]
         and len(panggilan) == n)
@@ -2015,10 +2018,10 @@ def test_antrean_q_basi_dan_cari_tugas_dalam():
         return {"list": {"rows": [
             {"id": 5, "target": "sama", "left": 100, "reward": 1}]}}
     pr2._get = fake_get_ulang
-    cek("halaman mengulang berhenti + alasan left<=500 tercatat",
-        pr2.fetch_tasks({"nama": "x"}, set()) == []
+    cek("halaman mengulang berhenti, tugas terlarang tidak diambil",
+        pr2.fetch_tasks({"nama": "x"}, {5}) == []
         and hitung["n"] == 2
-        and pr2.last_fetch_info["left_kecil"] == 1)
+        and pr2.last_fetch_info["terlarang"] == 1)
 
 
 
@@ -2068,6 +2071,126 @@ def test_stok_key_tambah_bukan_ganti():
         and "kernel_key_ganti_total" in dash_text)
 
 
+def test_slot_key_tidak_bocor_dan_semaphore_tetap():
+    # 27 Des: 14 akun jalan, 4 key, paralel 5, log "key penuh".
+    e, store = buat_engine()
+    store.settings["paralel"] = 2
+    e.refresh_semaphore()
+    sem = e.semaphore
+    cek("refresh semaphore tidak ganti objek",
+        e.refresh_semaphore() is None and e.semaphore is sem)
+    cek("paralel 2: dua slot terambil",
+        sem.acquire(timeout=1) and sem.acquire(timeout=1))
+    e.refresh_semaphore()   # simpan Setting lagi, batas sama
+    cek("simpan Setting berulang tidak melipatgandakan paralel",
+        sem.acquire(timeout=0.2) is False)
+    store.settings["paralel"] = 3
+    e.refresh_semaphore()
+    cek("naikkan paralel di Setting membuka slot baru",
+        sem.acquire(timeout=1) is True)
+    sem.release(); sem.release(); sem.release()
+    # Reservasi slot key dilepas di jalur pulang True juga
+    # (proxy gagal/backoff/cooldown/parkir), bukan cuma False.
+    a = e.add_account("akun_bocor", '[{"name":"token","value":"t"},'
+                      '{"name":"kd","value":"k"}]', "123%3Adummy")
+    key = e.acquire_key_akun("akun_bocor")
+    cek("reservasi slot key terambil", bool(key)
+        and sum(e.key_load.values()) == 1)
+    e._satu_tugas_isi = lambda akun, stop: True
+    cek("jalur True tetap pulang True",
+        e._satu_tugas(a, threading.Event()) is True)
+    cek("reservasi dilepas sesudah jalur True (tidak bocor)",
+        "akun_bocor" not in e._key_reservasi
+        and sum(e.key_load.values()) == 0)
+
+
+def test_tanpa_filter_left_sisa_target_reset_riwayat():
+    # Permintaan Egi 27 Des 14:09: (1) filter left>500 dihapus,
+    # (2) sisa target akun baru mulai tidak reset 0,
+    # (3) log Riwayat bisa di-reset.
+    # (1) left kecil/0/tidak ada tetap diambil; non-IG/comment/
+    # share/view/subscribe tetap skip; terlarang tetap skip.
+    pr = eng.PrClient(dict(eng.DEFAULT_SETTINGS, jenis_tugas="semua"))
+    rows_follow = [
+        {"id": 1, "target": "left_kecil", "left": 3, "reward": 1},
+        {"id": 2, "target": "left_nol", "left": 0, "reward": 1},
+        {"id": 3, "target": "left_tidak_ada", "reward": 1},
+        {"id": 4, "target": "komentar", "left": 999,
+         "action": "comment", "reward": 1},
+        {"id": 5, "target": "bukan_ig", "left": 999,
+         "net": "tiktok", "reward": 1},
+        {"id": 6, "target": "terlarang", "left": 999, "reward": 1},
+        {"id": 7, "target": "subscribe_x", "left": 999,
+         "type": "subscribe", "reward": 1},
+    ]
+    rows_like = [{"id": 8, "target": "https://www.instagram.com/p/ABC/",
+                  "left": 1, "reward": 1}]
+    pr._get = lambda akun, path, referer="/tasks": {
+        "list": {"rows": rows_follow if "action=follow" in path
+                 else rows_like}}
+    hasil = pr.fetch_tasks({"nama": "akun_baru"}, {6})
+    cek("left kecil/0/tidak ada tetap diambil, non-IG/comment/"
+        "subscribe/terlarang tetap skip",
+        [t["row"]["id"] for t in hasil] == [1, 2, 3, 8])
+    cek("tidak ada lagi hitungan left_kecil di info fetch",
+        "left_kecil" not in pr.last_fetch_info)
+    # (2) sisa target = cap 24 jam - tugas 24 jam.
+    cek("akun baru mulai sisa target = cap penuh, bukan 0",
+        eng.sisa_target(500, 0) == 500
+        and eng.sisa_target(240, 0) == 240)
+    cek("sisa target cap - tugas 24 jam",
+        eng.sisa_target(500, 12) == 488
+        and eng.sisa_target(500, 500) == 0
+        and eng.sisa_target(500, 999) == 0)
+    cek("cap 0 = tanpa cap (sisa None/tampil tak hingga)",
+        eng.sisa_target(0, 5) is None
+        and eng.sisa_target(None, 0) == 240)
+    e, store = buat_engine()
+    store.settings["max_hari"] = 500
+    a = e.add_account("akun_baru_mulai",
+                      '[{"name":"token","value":"t"},'
+                      '{"name":"kd","value":"k"}]', "123%3Adummy")
+    kartu = e.public_status()["accounts"][0]
+    cek("kartu akun baru: hari_ini 0, sisa_target cap penuh 500",
+        kartu["hari_ini"] == 0 and kartu["sisa_target"] == 500)
+    a["history"] = [time.time() - 60] * 12
+    kartu = e.public_status()["accounts"][0]
+    cek("kartu sesudah 12 tugas: sisa_target 488",
+        kartu["hari_ini"] == 12 and kartu["sisa_target"] == 488)
+    # (3) reset riwayat: events saja yang hilang.
+    a["balance"] = 1.2345
+    store.wd_log = [{"time": 1, "amount": 0.11, "akun": "x"}]
+    store.log("baris riwayat satu", "sukses", "akun_baru_mulai")
+    store.log("baris riwayat dua", "error", "akun_baru_mulai")
+    store.save()
+    n_event = len(store.events)
+    pesan = e.reset_riwayat()
+    cek("reset riwayat mengosongkan events + pesan jumlah",
+        store.events == [] and f"{n_event} baris" in pesan)
+    cek("reset riwayat tidak menghapus akun/saldo/setting/WD log",
+        len(store.accounts) == 1
+        and store.accounts[0]["balance"] == 1.2345
+        and store.settings["max_hari"] == 500
+        and len(store.wd_log) == 1)
+    st2 = eng.Store(store.dir)
+    cek("reset riwayat persisten sesudah reload, WD log tetap",
+        st2.events == [] and len(st2.wd_log) == 1
+        and len(st2.accounts) == 1)
+    # UI: tombol + konfirmasi + aksi terdaftar, label lama hilang.
+    dash_src = pathlib.Path(__file__).with_name(
+        "dashboard.py").read_text()
+    eng_src = pathlib.Path(__file__).with_name(
+        "engine.py").read_text()
+    cek("tombol RESET RIWAYAT + konfirmasi + aksi di dashboard",
+        "RESET RIWAYAT" in dash_src
+        and "confirm('Reset semua log Riwayat?" in dash_src
+        and '"reset_riwayat": ENGINE.reset_riwayat' in dash_src)
+    cek("label tidak ada tugas >500 sudah hilang",
+        "tidak ada tugas tersisa >500" not in eng_src
+        and "left<=500" not in eng_src)
+    e.stop_all()
+
+
 if __name__ == "__main__":
     test_retry_sebelum_klik()
     test_timeout_habis()
@@ -2107,4 +2230,6 @@ if __name__ == "__main__":
     test_stuck_cek_tugas_blokir_akun_lain()
     test_antrean_q_basi_dan_cari_tugas_dalam()
     test_stok_key_tambah_bukan_ganti()
+    test_slot_key_tidak_bocor_dan_semaphore_tetap()
+    test_tanpa_filter_left_sisa_target_reset_riwayat()
     print(f"\n{LULUS} test lulus, 0 gagal.")

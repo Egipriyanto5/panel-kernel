@@ -189,6 +189,44 @@ def paralel_efektif(settings):
     return clamp_paralel((settings or {}).get("paralel"))
 
 
+class _SemaphoreParalel:
+    """Semaphore yang batasnya bisa diubah TANPA diganti objeknya.
+
+    Dulu refresh_semaphore() membuat Semaphore baru tiap Setting
+    disimpan: worker lama tetap memegang semaphore lama, worker
+    baru mengambil yang baru, jadi batas paralel 5 bisa tembus
+    berkali-kali sesudah simpan Setting berulang (27 Des: 4 key
+    x 5 slot tetap "penuh" padahal paralel 5). Satu objek ini
+    dipakai selamanya; simpan Setting hanya mengubah batasnya."""
+
+    def __init__(self, batas):
+        self._cond = threading.Condition()
+        self._batas = max(1, int(batas))
+        self._jalan = 0
+
+    def set_batas(self, batas):
+        with self._cond:
+            self._batas = max(1, int(batas))
+            self._cond.notify_all()
+
+    def acquire(self, timeout=None):
+        batas_waktu = None if timeout is None else time.time() + timeout
+        with self._cond:
+            while self._jalan >= self._batas:
+                sisa = (None if batas_waktu is None
+                        else batas_waktu - time.time())
+                if sisa is not None and sisa <= 0:
+                    return False
+                self._cond.wait(sisa)
+            self._jalan += 1
+            return True
+
+    def release(self):
+        with self._cond:
+            self._jalan = max(0, self._jalan - 1)
+            self._cond.notify()
+
+
 def hari_key(now, offset_jam=7):
     import datetime
     tz = datetime.timezone(datetime.timedelta(hours=float(offset_jam or 0)))
@@ -269,12 +307,13 @@ def pilih_unfollow(a, settings, now=None):
         out.append(target)
     return out
 
-MIN_LEFT = 500
-# 9 halaman pertama sering habis oleh tugas left<=500 / sudah
-# dikerjakan akun ini (Q 16-18 tapi follow 0, 26 Des): cari lebih
-# dalam sampai ketemu tugas bersih, berhenti kalau halaman
-# mengulang / kosong. Daftar per halaman di-cache sebentar di
-# PrClient supaya 22 akun tidak fetch halaman sama berulang.
+# Filter left>500 DIHAPUS (keputusan Egi 27 Des): akun tidak dapat
+# tugas dari pagi gara-gara filter itu. Semua tugas follow/like IG
+# valid boleh diambil berapa pun left-nya. Cari halaman lebih
+# dalam tetap jalan kalau halaman awal habis oleh tugas yang
+# sudah dikerjakan/diblokir, berhenti kalau halaman mengulang /
+# kosong. Daftar per halaman di-cache sebentar di PrClient supaya
+# banyak akun tidak fetch halaman sama berulang.
 MAX_TASK_PAGE = 25
 TASK_PAGE_CACHE_DETIK = 45
 QUEUE_TTL_DETIK = 2 * 3600   # Q = submitted nunggu review ~1 jam
@@ -799,11 +838,21 @@ def parse_pr_cookie(teks):
             "cookie_kd": c.get("kd") or ""}
 
 
-def left_ok(row):
+def sisa_target(max_hari, hari_ini):
+    """Sisa target 24 jam = cap - tugas 24 jam.
+
+    Cap 0/rusak-kosong mengikuti _cap_nilai: 0 = tanpa cap
+    (return None, tampil ∞), kosong/rusak = bawaan 240. Akun
+    baru mulai (hari_ini 0) sisa = cap penuh, tidak pernah 0
+    kecuali tugas 24 jam memang sudah mencapai cap."""
+    cap = _cap_nilai(max_hari, 240)
+    if not cap:
+        return None
     try:
-        return float(row.get("left")) > MIN_LEFT
-    except (TypeError, ValueError, AttributeError):
-        return False
+        done = max(0, int(hari_ini or 0))
+    except (TypeError, ValueError):
+        done = 0
+    return max(0, cap - done)
 
 
 _TASK_ALIAS = {
@@ -1504,18 +1553,20 @@ class PrClient:
             return rows
 
     def fetch_tasks(self, a, terlarang):
-        """Tugas bersih left>500, cari dalam s.d. MAX_TASK_PAGE.
+        """Tugas follow/like IG valid, cari dalam s.d. MAX_TASK_PAGE.
 
-        Dulu berhenti di 9 halaman: halaman awal habis oleh tugas
-        left<=500 / sudah dikerjakan akun ini, akun muter "tidak
-        ada tugas tersisa >500" dan follow 0 walau Q numpuk.
-        Sekarang lanjut halaman berikutnya selama masih ada baris
-        BARU (id belum terlihat); halaman mengulang/kosong = stop.
+        Tanpa filter left (dihapus 27 Des atas perintah Egi):
+        left berapa pun, termasuk kecil/0/tidak ada, tetap boleh
+        diambil. Yang tetap di-skip: bukan IG, bukan follow/like
+        (comment/share/view/subscribe), target tidak valid, dan
+        tugas terlarang (pending/Q review/blokir akun ini).
+        Lanjut halaman berikutnya selama masih ada baris BARU
+        (id belum terlihat); halaman mengulang/kosong = stop.
         Alasan kosong dicatat di last_fetch_info buat status kartu.
         """
         follow, like, gagal, bersih = [], [], None, []
         terlihat = set()
-        info = {"halaman": 0, "baris": 0, "left_kecil": 0,
+        info = {"halaman": 0, "baris": 0,
                 "terlarang": 0, "target_invalid": 0}
         for page in range(1, MAX_TASK_PAGE + 1):
             baru = 0
@@ -1535,16 +1586,12 @@ class PrClient:
                     gagal = gagal or e
             info["halaman"] = page
             bersih = []
-            info.update(baris=0, left_kecil=0, terlarang=0,
-                        target_invalid=0)
+            info.update(baris=0, terlarang=0, target_invalid=0)
             for t in merge_tasks(follow, like):
                 row = t["row"]
                 info["baris"] += 1
                 if row.get("id") in terlarang:
                     info["terlarang"] += 1
-                    continue
-                if not left_ok(row):
-                    info["left_kecil"] += 1
                     continue
                 if t["action"] == "like" and not parse_like_target(row):
                     info["target_invalid"] += 1
@@ -1614,7 +1661,7 @@ class Engine:
         self.circuit_until = 0.0
         self._start_error_beruntun = 0
         self.pr.pacing = self._pace_global
-        self.semaphore = threading.Semaphore(
+        self.semaphore = _SemaphoreParalel(
             paralel_efektif(self.store.settings))
         self.key_lock = threading.Lock()
         self.key_load = {}
@@ -1650,14 +1697,14 @@ class Engine:
         return n
 
     def refresh_semaphore(self):
-        # Semaphore baru hanya untuk aksi berikutnya; yang sedang jalan
-        # tetap melepas semaphore lamanya lewat referensi lokal.
+        # Objek semaphore TIDAK diganti (lihat _SemaphoreParalel):
+        # simpan Setting berulang tidak boleh melipatgandakan slot
+        # paralel. Hanya batasnya yang mengikuti Setting terbaru.
         # Setting disimpan = stok key mungkin diganti/ditambah:
         # tandai kredit habis/penuh dibersihkan, dicoba lagi.
         self._key_habis = set()
         self._key_penuh_until = {}
-        self.semaphore = threading.Semaphore(
-            paralel_efektif(self.store.settings))
+        self.semaphore.set_batas(paralel_efektif(self.store.settings))
 
     def acquire_key(self, stop=None, exclude=None):
         """Rotate otomatis: key paling longgar, maks browser/key sesuai Setting (Free=5),
@@ -1858,6 +1905,18 @@ class Engine:
             self.store.accounts = []
             self.store.save()
         return f"{n} akun dihapus dari panel (profile Kernel tidak dihapus)."
+
+    def reset_riwayat(self):
+        """Hapus log Riwayat (events) saja (permintaan Egi 27 Des).
+
+        Akun, setting, saldo, dan Log WD tidak ikut terhapus.
+        Tidak menulis event baru sesudah reset, jadi Riwayat
+        benar-benar kosong."""
+        with self.store.lock:
+            n = len(self.store.events)
+            self.store.events = []
+            self.store.save()
+        return f"Riwayat direset: {n} baris log dihapus."
 
     # ----- kontrol -----
     def start(self, nama, delay=0):
@@ -3094,9 +3153,15 @@ class Engine:
         self._pace_stop[threading.get_ident()] = stop
         try:
             hasil = self._satu_tugas_isi(a, stop)
-            if not hasil and not _session_idle_info(a["nama"]):
-                # Cuma cek tugas kosong/key habis tanpa session hidup:
-                # jangan tahan slot key, akun lain bisa jalan.
+            if not _session_idle_info(a["nama"]):
+                # Browser Kernel dihapus sesudah tiap tugas (reuse
+                # mati), jadi reservasi slot key WAJIB dilepas di
+                # semua jalur pulang — termasuk True (proxy gagal,
+                # backoff 429, cooldown, parkir, STOP). Dulu hanya
+                # jalur False yang melepas: reservasi menumpuk per
+                # akun, key_load menghitung akun yang tidak jalan,
+                # dan key terlihat penuh padahal browsernya sudah
+                # tidak ada (27 Des: 14 akun, 4 key, tetap penuh).
                 self._lepas_reservasi(a["nama"])
             return hasil
         finally:
@@ -3161,11 +3226,11 @@ class Engine:
                 fi = getattr(self.pr, "last_fetch_info", {}) or {}
                 self._set_status(
                     nama, "nunggu",
-                    "tidak ada tugas tersisa >500 "
-                    f"(cek {fi.get('halaman', 0)} halaman, "
-                    f"{fi.get('left_kecil', 0)} left<=500, "
+                    "tidak ada tugas follow/like IG yang bisa "
+                    f"diambil (cek {fi.get('halaman', 0)} halaman, "
                     f"{fi.get('terlarang', 0)} sudah dikerjakan/"
-                    "diblokir)")
+                    f"diblokir, {fi.get('target_invalid', 0)} "
+                    "target tidak valid)")
                 return False
             penuh = 0
             kuota_tunggu = None
@@ -3506,6 +3571,9 @@ class Engine:
                 "siap_wd": bool((a.get("balance") or 0) > 0.10),
                 "queue": len(a.get("queue") or []),
                 "hari_ini": len(clean_history(a.get("history"), now)),
+                "sisa_target": sisa_target(
+                    self.store.settings.get("max_hari"),
+                    len(clean_history(a.get("history"), now))),
                 "jam_ini": len([t for t in clean_history(
                     a.get("history"), now) if now - t < 3600]),
                 "feedback_until": a.get("feedback_until") or 0,
