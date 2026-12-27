@@ -947,9 +947,27 @@ def parse_like_target(row):
 
 
 def follow_target(row):
-    t = str((row or {}).get("target") or "").strip().lstrip("@")
-    t = re.sub(r"^https?://(www\.)?instagram\.com/", "", t).strip("/")
-    return t if re.match(r"^[A-Za-z0-9._]{1,30}$", t) else ""
+    row = row if isinstance(row, dict) else {}
+    cands = []
+    for f in ("target", "username", "target_username", "ig_username",
+              "account", "url", "link", "href"):
+        v = row.get(f)
+        if isinstance(v, dict):
+            v = v.get("username") or v.get("target") or v.get("name")
+        if isinstance(v, str) and v.strip():
+            cands.append(v.strip())
+    for v in row.values():
+        if isinstance(v, dict):
+            for f in ("username", "target", "ig_username"):
+                if isinstance(v.get(f), str) and v[f].strip():
+                    cands.append(v[f].strip())
+    for t in cands:
+        t = t.lstrip("@")
+        t = re.sub(r"^https?://(www\.)?instagram\.com/", "",
+                   t).strip("/").split("/")[0].split("?")[0]
+        if re.match(r"^[A-Za-z0-9._]{1,30}$", t):
+            return t
+    return ""
 
 
 def parse_cooldown_wait(r, default=360):
@@ -1544,13 +1562,55 @@ class PrClient:
             r = self._get(
                 a, f"/api/cabinet/tasks/list?sort=reward&p={page}"
                    f"&net=instagram&action={action}")
-            rows = ((r.get("list") or {}).get("rows")) or []
-            if not isinstance(rows, list):
-                rows = []
-            rows = [x for x in rows if isinstance(x, dict)]
-            with self._task_cache_lock:
-                self._task_cache[kunci] = (time.time(), list(rows))
+            rows = self._parse_task_rows(r, action, page)
+            # Halaman KOSONG tidak di-cache antar akun (27 Des:
+            # manual ada 53 tugas Follow, panel bilang cek 1
+            # halaman 0 hasil). Daftar tugas pr.social tergantung
+            # akun/cookie yang fetch (IG terhubung, kuota, cookie
+            # mati) — kosong dari satu akun bukan berarti kosong
+            # buat akun lain. Yang di-cache cuma halaman berisi.
+            if rows:
+                with self._task_cache_lock:
+                    self._task_cache[kunci] = (time.time(),
+                                               list(rows))
             return rows
+
+    @staticmethod
+    def _parse_task_rows(r, action="", page=1):
+        """Rows dari response tasks/list; error/shape asing = raise.
+
+        Dulu response apa pun selain {list:{rows:[...]}} diam-diam
+        jadi [] lalu di-cache 45 dtk buat semua akun: error
+        auth/429/shape berubah tampil sebagai "tidak ada tugas".
+        Sekarang ok=false / rows tidak ketemu = Exception jelas
+        (tidak di-cache, status kartu bunyi error aslinya).
+        Shape yang diterima: list.rows, rows, data.rows,
+        data[], tasks[], list[].
+        """
+        if not isinstance(r, dict):
+            raise Exception(
+                f"tasks/list {action} p{page}: response bukan objek")
+        if r.get("ok") is False:
+            raise Exception(
+                f"tasks/list {action} p{page} ditolak: "
+                + str(r.get("code") or r.get("error")
+                      or r.get("message") or "tidak ok")[:80])
+        rows = None
+        for wadah in (r.get("list"), r.get("data"), r):
+            if isinstance(wadah, list):
+                rows = wadah
+                break
+            if isinstance(wadah, dict) and isinstance(
+                    wadah.get("rows"), list):
+                rows = wadah["rows"]
+                break
+        if rows is None and isinstance(r.get("tasks"), list):
+            rows = r["tasks"]
+        if rows is None:
+            raise Exception(
+                f"tasks/list {action} p{page}: rows tidak ketemu "
+                f"(kunci response: {','.join(sorted(r)[:8])})")
+        return [x for x in rows if isinstance(x, dict)]
 
     def fetch_tasks(self, a, terlarang):
         """Tugas follow/like IG valid, cari dalam s.d. MAX_TASK_PAGE.
@@ -1566,7 +1626,7 @@ class PrClient:
         """
         follow, like, gagal, bersih = [], [], None, []
         terlihat = set()
-        info = {"halaman": 0, "baris": 0,
+        info = {"halaman": 0, "baris": 0, "baris_mentah": 0,
                 "terlarang": 0, "target_invalid": 0}
         for page in range(1, MAX_TASK_PAGE + 1):
             baru = 0
@@ -1586,7 +1646,8 @@ class PrClient:
                     gagal = gagal or e
             info["halaman"] = page
             bersih = []
-            info.update(baris=0, terlarang=0, target_invalid=0)
+            info.update(baris=0, baris_mentah=len(follow) + len(like),
+                        terlarang=0, target_invalid=0)
             for t in merge_tasks(follow, like):
                 row = t["row"]
                 info["baris"] += 1

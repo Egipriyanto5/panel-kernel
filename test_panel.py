@@ -2191,6 +2191,67 @@ def test_tanpa_filter_left_sisa_target_reset_riwayat():
     e.stop_all()
 
 
+def test_fetch_tugas_kosong_tidak_menular_antar_akun():
+    # Bug Egi 27 Des 14:46: manual pr.social 53 tugas Follow IG,
+    # panel "cek 1 halaman, 0 hasil". Halaman kosong/error satu
+    # akun dulu di-cache 45 dtk buat SEMUA akun.
+    pr = eng.PrClient(dict(eng.DEFAULT_SETTINGS, jenis_tugas="follow"))
+    panggilan = []
+    def fake_get(akun, path, referer="/tasks"):
+        panggilan.append(akun["nama"])
+        if akun["nama"] == "akun_kosong":
+            return {"ok": True, "list": {"rows": []}}
+        # Fixture mirip screenshot manual: Follow IG bayaran
+        # tertinggi, target @username, left besar.
+        return {"ok": True, "list": {"rows": [
+            {"id": 101, "target": "prsocial.app", "left": 387000,
+             "reward": 0.0043, "net": "instagram",
+             "action": "follow"},
+            {"id": 102, "target": "@aistudione", "left": 54369,
+             "reward": 0.0024, "net": "instagram",
+             "action": "follow"},
+            {"id": 103, "username": "lovelyskyee__", "left": 8471,
+             "reward": 0.0021},
+        ]}}
+    pr._get = fake_get
+    cek("akun kosong memang 0 tugas",
+        pr.fetch_tasks({"nama": "akun_kosong"}, set()) == [])
+    hasil = pr.fetch_tasks({"nama": "tentangdina_f"}, set())
+    cek("kosong akun lain tidak menular: 53-tugas-style ketemu",
+        [t["row"]["id"] for t in hasil] == [101, 102, 103]
+        and eng.follow_target(hasil[1]["row"]) == "aistudione"
+        and eng.follow_target(hasil[2]["row"]) == "lovelyskyee__")
+    cek("halaman berisi tetap di-cache antar akun",
+        pr.fetch_tasks({"nama": "akun_lain"}, set()) != []
+        and panggilan.count("akun_lain") == 0)
+    # Response error / shape asing: raise jelas, tidak jadi
+    # "tidak ada tugas", tidak di-cache.
+    pr2 = eng.PrClient(dict(eng.DEFAULT_SETTINGS,
+                            jenis_tugas="follow"))
+    urutan = [{"ok": False, "code": "UNAUTHORIZED"},
+              {"data": {"rows": [{"id": 201, "target": "x_ig",
+                                  "reward": 1}]}}]
+    pr2._get = lambda akun, path, referer="/tasks": urutan.pop(0)
+    try:
+        pr2.fetch_tasks({"nama": "a"}, set())
+        cek("response ok=false raise, bukan kosong", False)
+    except Exception as e:
+        cek("response ok=false raise, bukan kosong",
+            "UNAUTHORIZED" in str(e))
+    cek("shape data.rows diterima sesudah error (tidak ke-cache)",
+        [t["row"]["id"] for t in
+         pr2.fetch_tasks({"nama": "a"}, set())] == [201])
+    for shape in ({"rows": [{"id": 1}]}, {"tasks": [{"id": 1}]},
+                  {"list": [{"id": 1}]}, {"data": [{"id": 1}]}):
+        cek(f"shape {list(shape)} diterima",
+            eng.PrClient._parse_task_rows(shape)[0]["id"] == 1)
+    try:
+        eng.PrClient._parse_task_rows({"ok": True, "foo": 1})
+        cek("shape asing raise jelas", False)
+    except Exception as e:
+        cek("shape asing raise jelas", "rows tidak ketemu" in str(e))
+
+
 if __name__ == "__main__":
     test_retry_sebelum_klik()
     test_timeout_habis()
@@ -2232,4 +2293,5 @@ if __name__ == "__main__":
     test_stok_key_tambah_bukan_ganti()
     test_slot_key_tidak_bocor_dan_semaphore_tetap()
     test_tanpa_filter_left_sisa_target_reset_riwayat()
+    test_fetch_tugas_kosong_tidak_menular_antar_akun()
     print(f"\n{LULUS} test lulus, 0 gagal.")
