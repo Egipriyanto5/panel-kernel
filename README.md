@@ -3,7 +3,8 @@
 Panel tugas pr.social (follow + like) dengan aksi Instagram di
 **Kernel cloud browser** (api.onkernel.com) — adaptasi Panel Steel
 Egi sesudah akun Steel suspended 26 Des 2026. Perilaku panel sama
-(cap 10/jam + 240/hari, jeda 2 menit, pacing POST 4 detik, stagger
+(cap bebas diatur di Setting, bawaan 10/jam + 240/hari, 0=tanpa cap;
+ jeda 2 menit, pacing POST 4 detik, stagger
 15 detik, tab Feedback/Suspend/STOP-LOGOUT, Auto WD >$0,10);
 lapisan browser diganti Kernel:
 
@@ -65,7 +66,8 @@ panel) — sekarang ditangani retry + log jelas, bukan macet diam.
 - Rotate API key Kernel otomatis maks browser/key sesuai
   Setting (bawaan 5, plan Free); key penuh/kredit habis rotate ke key
   berikutnya, tugas yang sama dilanjut tidak di-skip.
-- Cap default **10/jam + 240/24 jam**, jeda **2 menit** (Setting;
+- Cap **bebas diatur pengguna** (bawaan **10/jam + 240/24 jam**,
+  0 = tanpa cap, tidak dikunci maks), jeda **2 menit** (Setting;
   10 follow/jam selesai ~20 menit). **Browser Kernel dihapus sesudah tiap tugas** (standby makan
   slot), profil login tersimpan untuk tugas berikutnya.
 - Paralel bawaan **5** akun (plan Free, 1 API key cukup), stagger **15 detik**

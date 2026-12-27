@@ -180,6 +180,29 @@ def test_cap_gap():
     cek("cap hari penuh",
         eng.cap_wait([now - 7200] * 240, now)[0] == "hari")
     cek("cap longgar ok", eng.cap_wait([now - 60] * 3, now)[0] == "ok")
+    # cap BEBAS (keputusan Egi 27 Des): di atas 10/240 diterima,
+    # 0 = tanpa cap, kosong/rusak = bawaan 10/240
+    cek("cap 25/jam diterima (24 ok, 25 penuh)",
+        eng.cap_wait([now - 60] * 24, now, 25, 999)[0] == "ok"
+        and eng.cap_wait([now - 60] * 25, now, 25, 999)[0] == "jam")
+    cek("cap hari 999 diterima",
+        eng.cap_wait([now - 7200] * 500, now, 25, 999)[0] == "ok"
+        and eng.cap_wait([now - 7200] * 999, now, 0, 999)[0] == "hari")
+    cek("cap 0 = tanpa cap",
+        eng.cap_wait([now - 60] * 500, now, 0, 0) == ("ok", 0))
+    cek("cap kosong/rusak = bawaan, negatif = tanpa cap",
+        eng.cap_wait([now - 60] * 10, now, None, "x")[0] == "jam"
+        and eng.cap_wait([now - 60] * 500, now, -5, -1) == ("ok", 0))
+    s25 = eng.clean_settings({"max_jam": 25, "max_hari": 999})
+    s0 = eng.clean_settings({"max_jam": 0, "max_hari": 0})
+    sneg = eng.clean_settings({"max_jam": -3, "max_hari": "rusak"})
+    cek("clean_settings cap bebas 25/999, 0 tetap, negatif->0",
+        (s25["max_jam"], s25["max_hari"]) == (25, 999)
+        and (s0["max_jam"], s0["max_hari"]) == (0, 0)
+        and sneg["max_jam"] == 0 and sneg["max_hari"] == 240)
+    cek("clean_settings setting lama cap 25 tidak di-clamp",
+        eng.clean_settings({}, {"max_jam": 25,
+                                "max_hari": 999})["max_jam"] == 25)
     cek("jeda belum habis", eng.jeda_wait(now - 60, now, 6) > 0)
     cek("jeda habis", eng.jeda_wait(now - 400, now, 6) == 0)
     cek("paralel maks 50", eng.clamp_paralel(50) == 50 and eng.clamp_paralel(999) == 50)
@@ -735,9 +758,9 @@ def test_pending_penuh_cap_lanjut():
     a["account_id"] = 1
     store.settings.update(tahan_tugas_detik=0, max_jam=25, max_hari=999)
     store.settings = eng.clean_settings(store.settings)
-    cek("cap setting dikunci maks 10/jam 240/hari",
-        store.settings["max_jam"] == 10
-        and store.settings["max_hari"] == 240)
+    cek("cap setting bebas 25/jam 999/hari diterima",
+        store.settings["max_jam"] == 25
+        and store.settings["max_hari"] == 999)
     now = time.time()
     cek("cap tunggu benar walau history lewat cap",
         eng.cap_wait([now - 3500] * 12, now, 10, 240)[1] <= 100)
@@ -863,7 +886,7 @@ def test_log_profile_backoff_gone_bukti():
         and a["kernel_last_session_id"] == "sess-bukti")
     dash = pathlib.Path(__file__).with_name("dashboard.py").read_text()
     cek("dashboard biaya+setting Kernel, tanpa link Steel lama",
-        "Biaya Kernel" in dash and "ISI API KEY KERNEL DI SINI" in dash
+        "Biaya Kernel" in dash and "TAMBAH API KEY KERNEL BARU DI SINI" in dash
         and "app.kernel" not in dash)
 
 
@@ -887,19 +910,20 @@ def test_fix_egi_proxy_dan_pacing():
     st0 = eng.Store(tmp)
     st0.settings.update(paralel=50, stagger_detik=2, proxy_on=True,
                         jeda_menit=6, reuse_session_detik=0,
-                        pacing_global_detik=1)
+                        pacing_global_detik=1, max_jam=25, max_hari=999)
     # file live lama: belum ada flag migrasi
     st0.settings.pop("migrasi_proxy_opsional", None)
     st0.settings.pop("migrasi_session_reuse", None)
     st0.settings.pop("migrasi_pacing_pr", None)
     st0.save()
     st1 = eng.Store(tmp)
-    cek("migrasi lama: proxy mati stagger15 jeda2 reuse0 cap10",
+    cek("migrasi lama: proxy mati stagger15 jeda2 reuse0 cap25/999 utuh",
         st1.settings["paralel"] == 50
         and st1.settings["stagger_detik"] == 15
         and st1.settings["jeda_menit"] == 2
         and st1.settings["reuse_session_detik"] == 0
-        and st1.settings["max_jam"] == 10
+        and st1.settings["max_jam"] == 25
+        and st1.settings["max_hari"] == 999
         and st1.settings["proxy_on"] is False
         and st1.settings["pacing_global_detik"] == 4
         and not any("di-clamp" in e["text"] for e in st1.events))
@@ -1997,6 +2021,53 @@ def test_antrean_q_basi_dan_cari_tugas_dalam():
         and pr2.last_fetch_info["left_kecil"] == 1)
 
 
+
+def test_stok_key_tambah_bukan_ganti():
+    # Bug Egi 27 Des: stok 2 + tambah 4 harus jadi 6, bukan 4.
+    import dashboard as dash
+    cek("tambah key 2+4=6 urutan lama dulu",
+        dash.gabung_stok_key(["k1", "k2"], "k3\nk4\nk5\nk6")
+        == ["k1", "k2", "k3", "k4", "k5", "k6"])
+    cek("tambah key dedupe lawan stok lama + duplikat sendiri",
+        dash.gabung_stok_key(["k1", "k2"], "k2\nk3\nk3\n k1 ")
+        == ["k1", "k2", "k3"])
+    cek("kotak key kosong = stok lama tetap",
+        dash.gabung_stok_key(["k1", "k2"], "")
+        == ["k1", "k2"]
+        and dash.gabung_stok_key(["k1", "k2"], "  \n ")
+        == ["k1", "k2"])
+    cek("ganti total menggantikan stok lama",
+        dash.gabung_stok_key(["k1", "k2"], "k9\nk8",
+                             ganti_total=True) == ["k9", "k8"])
+    cek("ganti total + kosong = semua key dihapus",
+        dash.gabung_stok_key(["k1", "k2"], "", ganti_total=True)
+        == [])
+    # apply_setting end-to-end (ENGINE dashboard, data temp).
+    dash.ENGINE.store.settings["kernel_api_keys"] = ["k1", "k2"]
+    dash.ENGINE.store.settings["kernel_api_key"] = "k1"
+    pesan = dash.apply_setting(
+        {"kernel_api_key": "k3\nk4\nk5\nk6"})
+    cek("simpan setting tambah 4 ke stok 2 jadi 6",
+        dash.ENGINE.store.settings["kernel_api_keys"]
+        == ["k1", "k2", "k3", "k4", "k5", "k6"]
+        and "Stok API key Kernel: 6" in pesan)
+    dash.apply_setting({"kernel_api_key": ""})
+    cek("simpan setting kotak kosong stok tetap 6",
+        len(dash.ENGINE.store.settings["kernel_api_keys"]) == 6)
+    dash.apply_setting({"kernel_api_key": "kx",
+                        "kernel_key_ganti_total": True})
+    cek("simpan setting ganti total stok jadi isi kotak",
+        dash.ENGINE.store.settings["kernel_api_keys"] == ["kx"]
+        and dash.ENGINE.store.settings["kernel_api_key"] == "kx")
+    dash_text = pathlib.Path(__file__).with_name(
+        "dashboard.py").read_text()
+    cek("UI label tambah key + checkbox ganti total",
+        "TAMBAH API KEY KERNEL BARU" in dash_text
+        and "key lama tetap tersimpan" in dash_text
+        and "Ganti total stok key (hapus key lama)" in dash_text
+        and "kernel_key_ganti_total" in dash_text)
+
+
 if __name__ == "__main__":
     test_retry_sebelum_klik()
     test_timeout_habis()
@@ -2035,4 +2106,5 @@ if __name__ == "__main__":
     test_full_cookie_ig_profile_tetap_tanpa_reinject()
     test_stuck_cek_tugas_blokir_akun_lain()
     test_antrean_q_basi_dan_cari_tugas_dalam()
+    test_stok_key_tambah_bukan_ganti()
     print(f"\n{LULUS} test lulus, 0 gagal.")

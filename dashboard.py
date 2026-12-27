@@ -120,15 +120,15 @@ function kelasSt(a){const s=String(a.status).toLowerCase();
  if(s.includes("jeda")||s.includes("nunggu")||s.includes("cooldown"))return"warn";
  return a.running?"ok":"";}
 function kartu(a){
- const max=data.settings.max_hari||240,pct=Math.min(100,a.hari_ini/max*100);
+ const max=data.settings.max_hari,pct=max?Math.min(100,a.hari_ini/max*100):0;
  return `<div class="card"><span class="sal">$${a.balance>=0?a.balance.toFixed(4):"-"}<div class="kecil">saldo</div></span>
  <div class="nama">${esc(a.nama)}</div>
  <span class="st ${kelasSt(a)}">● ${esc(a.status)}${a.running?" · jalan":""}</span>
- <div class="status">Target ${esc(a.target)} · jam ini ${a.jam_ini}/${data.settings.max_jam}</div>
- <div>Tugas 24 jam ${a.hari_ini}/${max} (${Math.round(pct)}%)</div>
+ <div class="status">Target ${esc(a.target)} · jam ini ${a.jam_ini}/${data.settings.max_jam||"∞"}</div>
+ <div>Tugas 24 jam ${a.hari_ini}/${max||"∞"}${max?" ("+Math.round(pct)+"%)":""}</div>
  <div class="bar"><i style="width:${pct}%"></i></div>
  <div class="boxes"><div class="box"><div class="k">Q review</div><b>${a.queue}</b></div>
- <div class="box"><div class="k">Sisa target</div><b>${Math.max(0,max-a.hari_ini)}</b></div>
+ <div class="box"><div class="k">Sisa target</div><b>${max?Math.max(0,max-a.hari_ini):"∞"}</b></div>
  <div class="box"><div class="k">Disetujui</div><b>${a.approved>=0?a.approved:"-"}</b></div>
  <div class="box"><div class="k">Penghasilan hari ini</div><b>$${(a.earn_today||0).toFixed(4)}</b></div>
  <div class="box"><div class="k">Follow / Like hari ini</div><b>${a.follow_hari_ini||0} / ${a.like_hari_ini||0}</b></div>
@@ -253,7 +253,7 @@ function tabBiaya(){
  <td>${a.kernel_credits}</td><td>${esc(a.kernel_last_info)}</td></tr>`).join("")}
  </table></div>`;}
 function num(id,label,val,min,max,step){return `<label>${label}</label>
- <input id="${id}" type="number" min="${min}" max="${max}" step="${step||1}" value="${val}">`;}
+ <input id="${id}" type="number" min="${min}"${max===""||max===null||max===undefined?"":` max="${max}"`} step="${step||1}" value="${val}">`;}
 function chk(id,label,val){return `<label><input id="${id}" type="checkbox"
  style="width:auto" ${val?"checked":""}> ${label}</label><br>`;}
 function sel(id,label,val,opsi){return `<label>${label}</label><select id="${id}">
@@ -261,8 +261,9 @@ function sel(id,label,val,opsi){return `<label>${label}</label><select id="${id}
 function tabSetting(){
  const s=data.settings;
  return `<div class="panel"><h3>Setting</h3>
- <label>&lt;&lt;&lt; ISI API KEY KERNEL DI SINI, 1 KEY PER BARIS &gt;&gt;&gt; (stok ${s.kernel_api_key_count||0}, butuh minimal ${s.kernel_api_key_needed||1}; kosongkan kalau tidak diganti)</label>
- <textarea id="s_key" rows="5" autocomplete="off" placeholder="key1&#10;key2&#10;key3&#10;key4&#10;key5"></textarea>
+ <label>&lt;&lt;&lt; TAMBAH API KEY KERNEL BARU DI SINI, 1 KEY PER BARIS &gt;&gt;&gt; (stok sekarang ${s.kernel_api_key_count||0}, butuh minimal ${s.kernel_api_key_needed||1}; key lama tetap tersimpan, kosongkan kalau tidak nambah)</label>
+ <textarea id="s_key" rows="5" autocomplete="off" placeholder="key-baru-1&#10;key-baru-2"></textarea>
+ ${chk("s_key_ganti_total","Ganti total stok key (hapus key lama)",false)}
  <div class="kecil">Plan Free Kernel: maks 5 browser bersamaan per API key/org, kredit $5/bulan — rotate otomatis: key penuh/kredit habis langsung pindah key berikutnya dan lanjut tugas yang sama, tidak skip. Browser dihapus sesudah tiap tugas (standby tetap makan slot), profil login per akun tersimpan.</div>
  ${num("s_per_key","Maks browser bersamaan per API key (plan Free=5; naikkan kalau plan naik)",s.kernel_per_key,1,150)}
  ${chk("s_proxy_bawaan","Proxy bawaan Kernel + challenge handling (kalau proxy sendiri mati)",s.kernel_proxy_bawaan)}
@@ -272,9 +273,9 @@ function tabSetting(){
  ${num("s_paralel","Paralel akun (1-50, bawaan 5 sesuai plan Free)",s.paralel,1,50)}
  ${num("s_stagger","Stagger antar akun saat Jalankan Semua (detik, bawaan 15 — jangan serentak)",s.stagger_detik,0,120)}
  ${num("s_pacing","Pacing global start pr.social (detik antar start, bawaan 4; 0=mati)",s.pacing_global_detik,0,30)}
- ${num("s_jam","Cap per jam (maks 10)",s.max_jam,1,10)}
- ${num("s_hari","Cap per 24 jam (maks 240)",s.max_hari,1,240)}
- ${num("s_jeda","Jeda antar aksi (menit, bawaan 2 — cap 10/jam selesai ~20 menit)",s.jeda_menit,0,1440)}
+ ${num("s_jam","Cap per jam (bebas, 0=tanpa cap, bawaan 10)",s.max_jam,0,"")}
+ ${num("s_hari","Cap per 24 jam (bebas, 0=tanpa cap, bawaan 240)",s.max_hari,0,"")}
+ ${num("s_jeda","Jeda antar aksi (menit, bawaan 2)",s.jeda_menit,0,1440)}
  ${num("s_jeda_aman","Jeda aman antar aksi (detik)",s.jeda_aman_detik,0,3600)}
  ${num("s_tahan","Tahan tugas sebelum aksi (detik)",s.tahan_tugas_detik,0,600)}
  ${num("s_cek_kosong","Jeda cek ulang saat tugas kosong (detik)",s.jeda_cek_kosong_detik,5,3600)}
@@ -357,7 +358,7 @@ function tabSetting(){
 async function simpanSetting(){
  const v=id=>$(id).value,n=id=>+$(id).value,c=id=>$(id).checked;
  const j=await api("/api/setting",{
- kernel_api_key:v("s_key"),mode_akun:v("s_mode"),jenis_tugas:v("s_jenis"),
+ kernel_api_key:v("s_key"),kernel_key_ganti_total:c("s_key_ganti_total"),mode_akun:v("s_mode"),jenis_tugas:v("s_jenis"),
  paralel:n("s_paralel"),stagger_detik:n("s_stagger"),pacing_global_detik:n("s_pacing"),max_jam:n("s_jam"),max_hari:n("s_hari"),
  jeda_menit:n("s_jeda"),jeda_aman_detik:n("s_jeda_aman"),
  tahan_tugas_detik:n("s_tahan"),jeda_cek_kosong_detik:n("s_cek_kosong"),
@@ -497,6 +498,25 @@ color:#06281c;font-weight:800;cursor:pointer}.err{color:#fb7185;font-size:13px}
 <button>LOGIN</button></form></body></html>"""
 
 
+
+def gabung_stok_key(stok_lama, teks_baru, ganti_total=False):
+    """Stok API key sesudah simpan Setting.
+
+    Default MENAMBAH: key baru ditempel sesudah stok lama
+    (urutan lama dulu, dedupe), kotak kosong = stok lama tetap.
+    ganti_total=True: isi kotak menggantikan stok (kosong =
+    semua key dihapus)."""
+    baru = eng.kernel_keys({"kernel_api_keys": teks_baru or ""})
+    if ganti_total:
+        return baru
+    hasil = []
+    for k in list(stok_lama or []) + baru:
+        k = str(k or "").strip()
+        if k and k not in hasil:
+            hasil.append(k)
+    return hasil
+
+
 def apply_setting(body):
     s = ENGINE.store.settings
     if str(body.get("proxy_raw") or "").strip():
@@ -508,10 +528,14 @@ def apply_setting(body):
                for k in eng._SECRET_KEYS}
     baru = eng.clean_settings(body, s)
     baru.update(rahasia)
-    if str(body.get("kernel_api_key") or "").strip():
-        baru["kernel_api_keys"] = eng.kernel_keys(
-            {"kernel_api_keys": body["kernel_api_key"]})
-        baru["kernel_api_key"] = baru["kernel_api_keys"][0]
+    # Kotak key = TAMBAH ke stok lama (bukan ganti), kecuali
+    # checkbox ganti total dicentang. Kosong tanpa centang =
+    # stok lama tetap.
+    stok_baru = gabung_stok_key(
+        eng.kernel_keys(s), body.get("kernel_api_key"),
+        ganti_total=bool(body.get("kernel_key_ganti_total")))
+    baru["kernel_api_keys"] = stok_baru
+    baru["kernel_api_key"] = stok_baru[0] if stok_baru else ""
     if str(body.get("proxy_pass") or "").strip():
         baru["proxy_pass"] = str(body["proxy_pass"]).strip()
     if body.get("kernel_wallet_last") is not None:

@@ -6,8 +6,10 @@ tanpa CAS/fingerprint/tombstone. Fokus perbaikan cuma
 timeout koneksi browser (di kernel_browser.py).
 
 Aturan aman yang dipertahankan (sederhana):
-- cap per jam/hari + jeda antar aksi (setting, default 10/240/2mnt;
-  10 follow/jam selesai ~20 menit, session Kernel dipakai ulang
+- cap per jam/hari + jeda antar aksi (setting BEBAS diatur pengguna,
+  default 10/240/2mnt, 0 = tanpa cap; keputusan Egi 27 Des: cap
+  tidak dikunci maks 10/240 lagi. 10 follow/jam selesai ~20 menit,
+  session Kernel dipakai ulang
   idle antar tugas maks 12 menit, tidak bikin session baru tiap tugas)
 - paralel tetap maks 50, stagger 15 detik antar akun (keputusan Egi:
   jangan jalan serentak), stok API key maks browser/key sesuai Setting (Free=5)
@@ -98,7 +100,8 @@ DEFAULT_SETTINGS = {
 }
 # spesifikasi validasi: (min, maks) angka; pilihan untuk enum
 _NUM_SPEC = {
-    "max_jam": (1, 10), "max_hari": (1, 240), "jeda_menit": (0, 1440),
+    # cap BEBAS (keputusan Egi 27 Des): min 0, tanpa maks; 0 = tanpa cap
+    "max_jam": (0, None), "max_hari": (0, None), "jeda_menit": (0, 1440),
     "proxy_port": (1, 65535), "pr_login_timeout_ms": (5000, 300000),
     "tunggu_follow_ms": (1000, 120000), "tunggu_like_ms": (1000, 120000),
     "retry_tugas": (0, 5), "istirahat_action_block_jam": (1, 168),
@@ -157,7 +160,7 @@ def clean_settings(masuk, sekarang=None):
             except (TypeError, ValueError):
                 continue
             lo, hi = _NUM_SPEC[k]
-            angka = max(lo, min(hi, angka))
+            angka = max(lo, angka if hi is None else min(hi, angka))
             out[k] = angka if k in _FLOAT_KEYS else int(angka)
         elif k == "pr_base_url":
             url = str(v or "").strip().rstrip("/")
@@ -165,6 +168,13 @@ def clean_settings(masuk, sekarang=None):
                 out[k] = url
         elif isinstance(v, str):
             out[k] = v.strip()[:2000]
+    for k in ("max_jam", "max_hari"):
+        # cap bebas >= 0 (0 = tanpa cap); nilai lama di atas
+        # 10/240 TIDAK di-clamp lagi, nilai rusak -> bawaan.
+        try:
+            out[k] = max(0, int(float(out[k])))
+        except (TypeError, ValueError):
+            out[k] = DEFAULT_SETTINGS[k]
     if out["unfollow_jeda_max_detik"] < out["unfollow_jeda_min_detik"]:
         out["unfollow_jeda_max_detik"] = out["unfollow_jeda_min_detik"]
     return out
@@ -505,15 +515,26 @@ def clean_history(history, now=None):
     return sorted(out)
 
 
+def _cap_nilai(v, bawaan):
+    """Cap bebas: berapa pun >= 0 diterima, 0 = tanpa cap.
+    Kosong/rusak -> bawaan (10/jam, 240/hari)."""
+    if v is None or v == "":
+        return bawaan
+    try:
+        return max(0, int(float(v)))
+    except (TypeError, ValueError):
+        return bawaan
+
+
 def cap_wait(history, now, max_jam=10, max_hari=240):
-    max_jam = max(1, min(10, int(max_jam or 10)))
-    max_hari = max(1, min(240, int(max_hari or 240)))
+    max_jam = _cap_nilai(max_jam, 10)
+    max_hari = _cap_nilai(max_hari, 240)
     hari = clean_history(history, now)
-    if len(hari) >= max_hari:
+    if max_hari and len(hari) >= max_hari:
         # tunggu sampai entri ke-max_hari dari belakang kedaluwarsa
         return "hari", max(1, int(hari[-max_hari] + 86400 - now))
     jam = [t for t in hari if now - t < 3600]
-    if len(jam) < max_jam:
+    if not max_jam or len(jam) < max_jam:
         return "ok", 0
     return "jam", max(1, int(jam[-max_jam] + 3600 - now))
 
@@ -1230,14 +1251,13 @@ class Store:
                 self.settings["migrasi_proxy_opsional"] = True
             # Migrasi sekali (26 Des, ide Egi): session Kernel idle
             # dipakai ulang antar tugas maks 12 menit + jeda follow
-            # 2 menit (cap tetap 10/jam, selesai ~20 menit), tanpa
-            # proxy + stagger 15 tetap. Setting live lama jeda 6
-            # diubah sekali; sesudah itu pilihan Egi dihormati.
+            # 2 menit, tanpa proxy + stagger 15 tetap. Setting live
+            # lama jeda 6 diubah sekali; sesudah itu pilihan Egi
+            # dihormati. Cap TIDAK disentuh (bebas, keputusan Egi
+            # 27 Des: tidak dikunci maks 10/240 lagi).
             if not self.settings.get("migrasi_session_reuse"):
                 self.settings["jeda_menit"] = 2
                 self.settings["reuse_session_detik"] = 0  # Kernel: hapus browser
-                self.settings["max_jam"] = min(
-                    10, int(self.settings.get("max_jam") or 10))
                 self.settings["proxy_on"] = False
                 try:
                     if int(self.settings.get("stagger_detik") or 0) < 15:
