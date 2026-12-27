@@ -1243,7 +1243,7 @@ def test_pacing_pr_anti_too_many():
         return {"list": {"rows": [{"id": 1}]}}
     pr._get = fake_get
     ths = [threading.Thread(target=pr._task_rows,
-                            args=({"nama": f"a{i}"}, "follow", 1))
+                            args=({"nama": f"a{i}"}, 1))
            for i in range(10)]
     [t.start() for t in ths]; [t.join() for t in ths]
     cek("GET tugas single-flight 10 akun 1 fetch", hit["n"] == 1)
@@ -2027,28 +2027,35 @@ def test_antrean_q_basi_dan_cari_tugas_dalam():
     cek("restart tidak memperpanjang blokir claimed/queue",
         777 not in eng.blocked_ids(a, now)
         and 778 not in eng.blocked_ids(a, now))
-    # Halaman 1-12 semua terlarang, halaman 13 bersih left kecil.
+    # Halaman 1-8 semua terlarang, halaman 9 (terakhir menurut
+    # list.pages) bersih left kecil: semua halaman diambil.
     pr = eng.PrClient(dict(eng.DEFAULT_SETTINGS, jenis_tugas="follow"))
     panggilan = []
     def fake_get(akun, path, referer="/tasks"):
         panggilan.append(path)
         page = int(path.split("p=")[1].split("&")[0])
-        if page < 13:
-            rows = [{"id": page * 10 + i, "target": f"t{page}_{i}",
+        if page < 9:
+            rows = [{"id": page * 10 + i, "platform": "instagram",
+                     "action": "follow", "target": f"@t{page}_{i}",
                      "left": 100, "reward": 1} for i in range(3)]
-        elif page == 13:
-            rows = [{"id": 9999, "target": "target_bersih",
+        elif page == 9:
+            rows = [{"id": 9999, "platform": "instagram",
+                     "action": "follow", "target": "@target_bersih",
                      "left": 3, "reward": 1}]
         else:
             rows = []
-        return {"list": {"rows": rows}}
+        return {"ok": True, "list": {"net": "instagram",
+                "action": "", "sort": "reward", "page": page,
+                "pages": 9, "per": 10, "rows": rows}}
     pr._get = fake_get
-    terlarang = {page * 10 + i for page in range(1, 13)
+    terlarang = {page * 10 + i for page in range(1, 9)
                  for i in range(3)}
     hasil = pr.fetch_tasks({"nama": "akun_q"}, terlarang)
-    cek("fetch cari tugas bersih lewat 9 halaman",
+    cek("fetch ambil semua halaman list.pages, bersih di akhir ketemu",
         [t["row"]["id"] for t in hasil] == [9999]
-        and pr.last_fetch_info["halaman"] == 13)
+        and pr.last_fetch_info["halaman"] == 9
+        and len(panggilan) == 9
+        and all("action=" not in p for p in panggilan))
     n = len(panggilan)
     hasil2 = pr.fetch_tasks({"nama": "akun_q2"}, terlarang)
     cek("halaman tugas di-cache antar akun, tidak fetch ulang",
@@ -2155,27 +2162,38 @@ def test_tanpa_filter_left_sisa_target_reset_riwayat():
     # (1) left kecil/0/tidak ada tetap diambil; non-IG/comment/
     # share/view/subscribe tetap skip; terlarang tetap skip.
     pr = eng.PrClient(dict(eng.DEFAULT_SETTINGS, jenis_tugas="semua"))
-    rows_follow = [
-        {"id": 1, "target": "left_kecil", "left": 3, "reward": 1},
-        {"id": 2, "target": "left_nol", "left": 0, "reward": 1},
-        {"id": 3, "target": "left_tidak_ada", "reward": 1},
-        {"id": 4, "target": "komentar", "left": 999,
-         "action": "comment", "reward": 1},
+    rows_semua = [
+        {"id": 1, "platform": "instagram", "action": "follow",
+         "target": "@left_kecil", "left": 3, "reward": 1},
+        {"id": 2, "platform": "instagram", "action": "follow",
+         "target": "@left_nol", "left": 0, "reward": 1},
+        {"id": 3, "platform": "instagram", "action": "follow",
+         "target": "@left_tidak_ada", "reward": 1},
+        {"id": 4, "platform": "instagram", "target": "komentar",
+         "left": 999, "action": "comment", "reward": 1},
         {"id": 5, "target": "bukan_ig", "left": 999,
-         "net": "tiktok", "reward": 1},
-        {"id": 6, "target": "terlarang", "left": 999, "reward": 1},
-        {"id": 7, "target": "subscribe_x", "left": 999,
-         "type": "subscribe", "reward": 1},
+         "platform": "tiktok", "action": "follow", "reward": 1},
+        {"id": 6, "platform": "instagram", "action": "follow",
+         "target": "@terlarang", "left": 999, "reward": 1},
+        {"id": 7, "platform": "instagram", "target": "subscribe_x",
+         "left": 999, "type": "subscribe", "reward": 1},
+        {"id": 8, "platform": "instagram", "action": "like",
+         "target": "https://www.instagram.com/p/ABC/",
+         "left": 1, "reward": 1},
     ]
-    rows_like = [{"id": 8, "target": "https://www.instagram.com/p/ABC/",
-                  "left": 1, "reward": 1}]
-    pr._get = lambda akun, path, referer="/tasks": {
-        "list": {"rows": rows_follow if "action=follow" in path
-                 else rows_like}}
+    jalur = []
+    def fake_get_semua(akun, path, referer="/tasks"):
+        jalur.append(path)
+        return {"ok": True, "list": {"net": "instagram",
+                "action": "", "sort": "reward", "page": 1,
+                "pages": 1, "per": 10, "rows": rows_semua}}
+    pr._get = fake_get_semua
     hasil = pr.fetch_tasks({"nama": "akun_baru"}, {6})
     cek("left kecil/0/tidak ada tetap diambil, non-IG/comment/"
         "subscribe/terlarang tetap skip",
-        [t["row"]["id"] for t in hasil] == [1, 2, 3, 8])
+        [t["row"]["id"] for t in hasil] == [1, 2, 3, 8]
+        and jalur == ["/api/cabinet/tasks/list?sort=reward&p=1"
+                      "&net=instagram"])
     cek("tidak ada lagi hitungan left_kecil di info fetch",
         "left_kecil" not in pr.last_fetch_info)
     # (2) sisa target = cap 24 jam - tugas 24 jam.
@@ -2242,49 +2260,87 @@ def test_fetch_tugas_kosong_tidak_menular_antar_akun():
     pr = eng.PrClient(dict(eng.DEFAULT_SETTINGS, jenis_tugas="follow"))
     panggilan = []
     def fake_get(akun, path, referer="/tasks"):
-        panggilan.append(akun["nama"])
+        panggilan.append((akun["nama"], path))
+        page = int(path.split("p=")[1].split("&")[0])
         if akun["nama"] == "akun_kosong":
-            return {"ok": True, "list": {"rows": []}}
-        # Fixture mirip screenshot manual: Follow IG bayaran
-        # tertinggi, target @username, left besar.
-        return {"ok": True, "list": {"rows": [
-            {"id": 101, "target": "prsocial.app", "left": 387000,
-             "reward": 0.0043, "net": "instagram",
-             "action": "follow"},
-            {"id": 102, "target": "@aistudione", "left": 54369,
-             "reward": 0.0024, "net": "instagram",
-             "action": "follow"},
-            {"id": 103, "username": "lovelyskyee__", "left": 8471,
-             "reward": 0.0021},
-        ]}}
+            return {"ok": True, "list": {"net": "instagram",
+                    "action": "", "sort": "reward", "total": 0,
+                    "shown": 0, "types": {}, "page": 1, "pages": 1,
+                    "per": 10, "rows": []}}
+        # Fixture shape capture 27 Des 15:01 (tanpa token):
+        # Follow IG bayaran tertinggi, target @username.
+        rows = {
+            1: [
+                {"id": 101, "platform": "instagram",
+                 "action": "follow", "label": "Follow on Instagram",
+                 "target": "@prsocial.app", "reward": 0.0043,
+                 "left": 387274, "level": None},
+                {"id": 102, "platform": "instagram",
+                 "action": "follow", "label": "Follow on Instagram",
+                 "target": "@aistudione", "reward": 0.0024,
+                 "left": 53736, "level": None},
+            ],
+            2: [
+                {"id": 103, "platform": "instagram",
+                 "action": "follow", "label": "Follow on Instagram",
+                 "target": "@lovelyskyee__", "reward": 0.0021,
+                 "left": 7656, "level": None},
+                {"id": 104, "platform": "tiktok",
+                 "action": "follow", "target": "@bukan_ig",
+                 "reward": 0.0099, "left": 100, "level": None},
+                {"id": 105, "platform": "instagram",
+                 "action": "comment", "target": "@komentar",
+                 "reward": 0.0098, "left": 100, "level": None},
+            ],
+        }[page]
+        return {"ok": True, "list": {"net": "instagram",
+                "action": "", "sort": "reward", "total": 3,
+                "shown": 3, "types": {"follow": 3}, "page": page,
+                "pages": 2, "per": 10, "rows": rows}}
     pr._get = fake_get
     cek("akun kosong memang 0 tugas",
         pr.fetch_tasks({"nama": "akun_kosong"}, set()) == [])
     hasil = pr.fetch_tasks({"nama": "tentangdina_f"}, set())
-    cek("kosong akun lain tidak menular: 53-tugas-style ketemu",
+    cek("kosong akun lain tidak menular: semua halaman ketemu",
         [t["row"]["id"] for t in hasil] == [101, 102, 103]
+        and eng.follow_target(hasil[0]["row"]) == "prsocial.app"
         and eng.follow_target(hasil[1]["row"]) == "aistudione"
-        and eng.follow_target(hasil[2]["row"]) == "lovelyskyee__")
+        and eng.follow_target(hasil[2]["row"]) == "lovelyskyee__"
+        and pr.last_fetch_info["halaman"] == 2
+        and pr.last_fetch_info["pages"] == 2)
+    cek("fetch tanpa action= di query",
+        all("action=" not in path for _n, path in panggilan))
+    n = len(panggilan)
     cek("halaman berisi tetap di-cache antar akun",
         pr.fetch_tasks({"nama": "akun_lain"}, set()) != []
-        and panggilan.count("akun_lain") == 0)
-    # Response error / shape asing: raise jelas, tidak jadi
-    # "tidak ada tugas", tidak di-cache.
+        and len(panggilan) == n)
+    # Response error: isi error ASLI tampil (bukan cuma nama
+    # kunci), tidak jadi "tidak ada tugas", tidak di-cache.
     pr2 = eng.PrClient(dict(eng.DEFAULT_SETTINGS,
                             jenis_tugas="follow"))
-    urutan = [{"ok": False, "code": "UNAUTHORIZED"},
-              {"data": {"rows": [{"id": 201, "target": "x_ig",
+    urutan = [{"error": "invalid action parameter"},
+              {"data": {"rows": [{"id": 201, "platform": "instagram",
+                                  "action": "follow",
+                                  "target": "@x_ig",
                                   "reward": 1}]}}]
     pr2._get = lambda akun, path, referer="/tasks": urutan.pop(0)
     try:
         pr2.fetch_tasks({"nama": "a"}, set())
-        cek("response ok=false raise, bukan kosong", False)
+        cek("response error raise isi aslinya, bukan kosong", False)
     except Exception as e:
-        cek("response ok=false raise, bukan kosong",
-            "UNAUTHORIZED" in str(e))
+        cek("response error raise isi aslinya, bukan kosong",
+            "invalid action parameter" in str(e)
+            and "kunci response" not in str(e))
     cek("shape data.rows diterima sesudah error (tidak ke-cache)",
         [t["row"]["id"] for t in
          pr2.fetch_tasks({"nama": "a"}, set())] == [201])
+    try:
+        eng.PrClient._parse_task_rows(
+            {"ok": False, "error": "token expired", "code": "AUTH"})
+        cek("ok=false tampilkan field error duluan", False)
+    except Exception as e:
+        cek("ok=false tampilkan field error duluan",
+            "token expired" in str(e))
     for shape in ({"rows": [{"id": 1}]}, {"tasks": [{"id": 1}]},
                   {"list": [{"id": 1}]}, {"data": [{"id": 1}]}):
         cek(f"shape {list(shape)} diterima",
@@ -2295,6 +2351,67 @@ def test_fetch_tugas_kosong_tidak_menular_antar_akun():
     except Exception as e:
         cek("shape asing raise jelas", "rows tidak ketemu" in str(e))
 
+
+def test_fetch_tugas_capture_semua_halaman():
+    # Capture Egi 27 Des 15:01 (token TIDAK dipakai/disimpan):
+    # GET tasks/list?sort=reward&p=1&net=instagram tanpa action=
+    # -> ok:true, list total=37 shown=37 types follow=37,
+    # pages=4 per=10, rows platform/action/target @username.
+    pr = eng.PrClient(dict(eng.DEFAULT_SETTINGS, jenis_tugas="semua"))
+    jalur = []
+    def fake_get(akun, path, referer="/tasks"):
+        jalur.append(path)
+        page = int(path.split("p=")[1].split("&")[0])
+        awal = (page - 1) * 10
+        n = 7 if page == 4 else 10
+        rows = [{"id": 4758457 + awal + i, "platform": "instagram",
+                 "action": "follow", "label": "Follow on Instagram",
+                 "target": f"@target_{awal + i}",
+                 "reward": 0.0043 - (awal + i) * 0.0001,
+                 "left": 387274 - awal - i, "level": None}
+                for i in range(n)]
+        return {"ok": True, "state": "ok",
+                "list": {"net": "instagram", "action": "",
+                         "sort": "reward", "total": 37, "shown": 37,
+                         "types": {"follow": 37}, "hp": 0,
+                         "page": page, "pages": 4, "per": 10,
+                         "rows": rows}}
+    pr._get = fake_get
+    hasil = pr.fetch_tasks({"nama": "akun_capture"}, set())
+    cek("capture: 37 tugas dari 4 halaman semua diambil",
+        len(hasil) == 37
+        and hasil[0]["row"]["id"] == 4758457
+        and eng.follow_target(hasil[0]["row"]) == "target_0"
+        and pr.last_fetch_info["halaman"] == 4
+        and pr.last_fetch_info["pages"] == 4
+        and pr.last_fetch_info["total"] == 37
+        and pr.last_fetch_info["baris_mentah"] == 37)
+    cek("capture: query persis tanpa action, p=1..4",
+        jalur == [f"/api/cabinet/tasks/list?sort=reward&p={p}"
+                  "&net=instagram" for p in range(1, 5)])
+    cek("capture: halaman berisi di-cache, akun lain tanpa fetch",
+        len(pr.fetch_tasks({"nama": "akun_lain"}, set())) == 37
+        and len(jalur) == 4)
+    # list.pages raksasa dibatasi maks 10 halaman.
+    pr2 = eng.PrClient(dict(eng.DEFAULT_SETTINGS,
+                            jenis_tugas="follow"))
+    hitung = {"n": 0}
+    def fake_get_banyak(akun, path, referer="/tasks"):
+        hitung["n"] += 1
+        page = int(path.split("p=")[1].split("&")[0])
+        return {"ok": True, "list": {"net": "instagram",
+                "action": "", "sort": "reward", "total": 990,
+                "shown": 990, "types": {"follow": 990},
+                "page": page, "pages": 99, "per": 10,
+                "rows": [{"id": page, "platform": "instagram",
+                          "action": "follow",
+                          "target": f"@t{page}", "reward": 1,
+                          "left": 10, "level": None}]}}
+    pr2._get = fake_get_banyak
+    hasil2 = pr2.fetch_tasks({"nama": "akun_banyak"}, set())
+    cek("list.pages dibatasi maks 10 halaman",
+        hitung["n"] == 10 and len(hasil2) == 10
+        and pr2.last_fetch_info["pages"] == 99)
 
 if __name__ == "__main__":
     test_retry_sebelum_klik()
@@ -2338,4 +2455,5 @@ if __name__ == "__main__":
     test_slot_key_tidak_bocor_dan_semaphore_tetap()
     test_tanpa_filter_left_sisa_target_reset_riwayat()
     test_fetch_tugas_kosong_tidak_menular_antar_akun()
+    test_fetch_tugas_capture_semua_halaman()
     print(f"\n{LULUS} test lulus, 0 gagal.")

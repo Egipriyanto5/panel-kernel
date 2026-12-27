@@ -309,12 +309,14 @@ def pilih_unfollow(a, settings, now=None):
 
 # Filter left>500 DIHAPUS (keputusan Egi 27 Des): akun tidak dapat
 # tugas dari pagi gara-gara filter itu. Semua tugas follow/like IG
-# valid boleh diambil berapa pun left-nya. Cari halaman lebih
-# dalam tetap jalan kalau halaman awal habis oleh tugas yang
-# sudah dikerjakan/diblokir, berhenti kalau halaman mengulang /
-# kosong. Daftar per halaman di-cache sebentar di PrClient supaya
-# banyak akun tidak fetch halaman sama berulang.
-MAX_TASK_PAGE = 25
+# valid boleh diambil berapa pun left-nya. Fetch daftar TANPA
+# parameter action= (capture Egi 27 Des 15:01: dengan action=
+# server balas error, tanpa action= ok:true list.rows 10/halaman
+# + list.pages); ambil semua halaman sesuai list.pages, maks
+# MAX_TASK_PAGE, filter platform/action di client. Daftar per
+# halaman di-cache sebentar di PrClient supaya banyak akun tidak
+# fetch halaman sama berulang.
+MAX_TASK_PAGE = 10
 TASK_PAGE_CACHE_DETIK = 45
 QUEUE_TTL_DETIK = 2 * 3600   # Q = submitted nunggu review ~1 jam
 SUBMIT_GAP = 5.0
@@ -865,21 +867,18 @@ _TASK_ALIAS = {
 }
 
 
-def task_action(row, bawaan):
-    """Hanya follow/like valid. Jenis lain / mismatch endpoint = None.
-
-    Endpoint list sudah difilter action=follow|like, jadi row tanpa
-    field action diterima sebagai bawaan. Kalau row menyebut jenis
-    eksplisit (action/type/task_type/kind/action_type), jenis itu
-    harus follow/like DAN sama dengan endpoint-nya; comment/share/
-    view/subscribe/dll selalu di-skip, tidak pernah di-claim.
-    """
-    if not isinstance(row, dict) or bawaan not in ("follow", "like"):
-        return None
-    for f in ("net", "network", "platform", "social_network"):
+def _platform_ig(row):
+    """True kalau row IG. Query sudah net=instagram, jadi field
+    platform/net yang tidak ada diterima; yang ada tapi bukan
+    instagram (mis. platform=tiktok) selalu di-skip."""
+    for f in ("platform", "net", "network", "social_network"):
         v = str(row.get(f) or "").strip().lower()
         if v and v not in ("instagram", "ig", "insta"):
-            return None
+            return False
+    return True
+
+
+def _aksi_eksplisit(row):
     eksplisit = []
     for f in ("action", "type", "task_type", "kind", "action_type"):
         v = row.get(f)
@@ -888,12 +887,79 @@ def task_action(row, bawaan):
         v = re.sub(r"[\s-]+", "_", str(v or "").strip().lower())
         if v:
             eksplisit.append(v)
+    return eksplisit
+
+
+def row_task_action(row):
+    """Aksi follow/like dari row itu sendiri (filter client-side).
+
+    Fetch daftar tidak lagi pakai action= di query, jadi jenis
+    ditentukan dari field action/type/... row: harus follow/like,
+    comment/share/view/subscribe/dll selalu di-skip, tidak pernah
+    di-claim. Row tanpa field aksi ditebak dari targetnya (URL
+    postingan IG = like, username = follow)."""
+    if not isinstance(row, dict) or not _platform_ig(row):
+        return None
+    eksplisit = _aksi_eksplisit(row)
+    if eksplisit:
+        hasil = {_TASK_ALIAS.get(v) for v in eksplisit}
+        if len(hasil) != 1:
+            return None
+        return hasil.pop()
+    if parse_like_target(row):
+        return "like"
+    if follow_target(row):
+        return "follow"
+    return None
+
+
+def task_action(row, bawaan):
+    """Hanya follow/like valid. Jenis lain / mismatch = None.
+
+    Row tanpa field aksi diterima sebagai bawaan (kompatibilitas
+    merge_tasks lama); row beraksi eksplisit harus sama dengan
+    bawaan."""
+    if not isinstance(row, dict) or bawaan not in ("follow", "like"):
+        return None
+    if not _platform_ig(row):
+        return None
+    eksplisit = _aksi_eksplisit(row)
     if not eksplisit:
         return bawaan
     hasil = {_TASK_ALIAS.get(v) for v in eksplisit}
     if hasil != {bawaan}:
         return None
     return bawaan
+
+
+def classify_tasks(rows, jenis="semua"):
+    """Rows mentah -> [{row, action}] follow/like IG saja.
+
+    Filter client-side: platform=instagram, action follow/like
+    (sesuai setting jenis_tugas), dedupe id, urut reward
+    tertinggi dulu seperti sort=reward server."""
+    out, seen = [], set()
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        act = row_task_action(row)
+        if not act:
+            continue
+        if jenis in ("follow", "like") and act != jenis:
+            continue
+        rid = row.get("id") or 0
+        if rid and rid in seen:
+            continue
+        if rid:
+            seen.add(rid)
+        out.append({"row": row, "action": act})
+    def reward(t):
+        try:
+            return float(t["row"].get("reward") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    out.sort(key=lambda t: -reward(t))
+    return out
 
 
 def merge_tasks(follow_rows, like_rows):
@@ -1546,8 +1612,15 @@ class PrClient:
             a["approved"] = stats["approved"]
         return a["account_id"]
 
-    def _task_rows(self, a, action, page):
-        kunci = (action, page)
+    def _task_rows(self, a, page):
+        """(rows, meta) satu halaman daftar tugas, tanpa action=.
+
+        Capture Egi 27 Des 15:01: GET tasks/list?sort=reward&p=1
+        &net=instagram (TANPA action) -> ok:true, list.rows
+        10/halaman, list.pages=4, total=37. Dengan action=follow
+        server balas response kunci error. Filter follow/like
+        dilakukan client-side di classify_tasks."""
+        kunci = page
         # Single-flight: cache kedaluwarsa + 22 akun fetch halaman
         # sama bersamaan = stampede GET ke pr.social (Too many
         # requests). Satu akun fetch, yang lain tunggu lalu pakai
@@ -1560,11 +1633,12 @@ class PrClient:
             with self._task_cache_lock:
                 entri = self._task_cache.get(kunci)
                 if entri and now - entri[0] < TASK_PAGE_CACHE_DETIK:
-                    return list(entri[1])
+                    return list(entri[1]), dict(entri[2])
             r = self._get(
                 a, f"/api/cabinet/tasks/list?sort=reward&p={page}"
-                   f"&net=instagram&action={action}")
-            rows = self._parse_task_rows(r, action, page)
+                   f"&net=instagram",
+                referer="/tasks?net=instagram")
+            rows, meta = self._parse_task_page(r, page)
             # Halaman KOSONG tidak di-cache antar akun (27 Des:
             # manual ada 53 tugas Follow, panel bilang cek 1
             # halaman 0 hasil). Daftar tugas pr.social tergantung
@@ -1574,83 +1648,99 @@ class PrClient:
             if rows:
                 with self._task_cache_lock:
                     self._task_cache[kunci] = (time.time(),
-                                               list(rows))
-            return rows
+                                               list(rows),
+                                               dict(meta))
+            return rows, meta
 
     @staticmethod
-    def _parse_task_rows(r, action="", page=1):
-        """Rows dari response tasks/list; error/shape asing = raise.
+    def _error_text(v):
+        if isinstance(v, dict):
+            for k in ("message", "error", "detail", "code", "reason"):
+                if v.get(k):
+                    return str(v[k])[:200]
+            return str(v)[:200]
+        return str(v)[:200]
 
-        Dulu response apa pun selain {list:{rows:[...]}} diam-diam
-        jadi [] lalu di-cache 45 dtk buat semua akun: error
-        auth/429/shape berubah tampil sebagai "tidak ada tugas".
-        Sekarang ok=false / rows tidak ketemu = Exception jelas
-        (tidak di-cache, status kartu bunyi error aslinya).
-        Shape yang diterima: list.rows, rows, data.rows,
-        data[], tasks[], list[].
+    @classmethod
+    def _parse_task_page(cls, r, page=1):
+        """(rows, meta) dari response tasks/list; error = raise.
+
+        Response ber-field error (dengan/tanpa ok) dan ok=false
+        di-raise dengan ISI error aslinya, bukan cuma nama kuncinya
+        (screenshot Egi: "rows tidak ketemu (kunci response:
+        error)" tidak menjelaskan apa-apa). Exception ini tampil
+        di status kartu + log Riwayat lewat jalur fetch error.
+        Shape rows yang diterima: list.rows, rows, data.rows,
+        data[], tasks[], list[]. Meta: list.pages/total/per/page.
         """
         if not isinstance(r, dict):
             raise Exception(
-                f"tasks/list {action} p{page}: response bukan objek")
+                f"tasks/list p{page}: response bukan objek")
+        if r.get("error"):
+            raise Exception(
+                f"tasks/list p{page} error: "
+                + cls._error_text(r["error"]))
         if r.get("ok") is False:
             raise Exception(
-                f"tasks/list {action} p{page} ditolak: "
-                + str(r.get("code") or r.get("error")
-                      or r.get("message") or "tidak ok")[:80])
-        rows = None
+                f"tasks/list p{page} ditolak: "
+                + cls._error_text(r.get("code") or r.get("message")
+                                  or "tidak ok"))
+        rows, wadah_meta = None, {}
         for wadah in (r.get("list"), r.get("data"), r):
             if isinstance(wadah, list):
                 rows = wadah
                 break
             if isinstance(wadah, dict) and isinstance(
                     wadah.get("rows"), list):
-                rows = wadah["rows"]
+                rows, wadah_meta = wadah["rows"], wadah
                 break
         if rows is None and isinstance(r.get("tasks"), list):
             rows = r["tasks"]
         if rows is None:
             raise Exception(
-                f"tasks/list {action} p{page}: rows tidak ketemu "
+                f"tasks/list p{page}: rows tidak ketemu "
                 f"(kunci response: {','.join(sorted(r)[:8])})")
-        return [x for x in rows if isinstance(x, dict)]
+        meta = {}
+        for k in ("pages", "total", "per", "page", "shown"):
+            v = wadah_meta.get(k, r.get(k))
+            try:
+                if v is not None:
+                    meta[k] = int(v)
+            except (TypeError, ValueError):
+                pass
+        return [x for x in rows if isinstance(x, dict)], meta
+
+    @classmethod
+    def _parse_task_rows(cls, r, action="", page=1):
+        return cls._parse_task_page(r, page)[0]
 
     def fetch_tasks(self, a, terlarang):
-        """Tugas follow/like IG valid, cari dalam s.d. MAX_TASK_PAGE.
+        """Tugas follow/like IG valid dari semua halaman daftar.
 
-        Tanpa filter left (dihapus 27 Des atas perintah Egi):
-        left berapa pun, termasuk kecil/0/tidak ada, tetap boleh
-        diambil. Yang tetap di-skip: bukan IG, bukan follow/like
-        (comment/share/view/subscribe), target tidak valid, dan
-        tugas terlarang (pending/Q review/blokir akun ini).
-        Lanjut halaman berikutnya selama masih ada baris BARU
-        (id belum terlihat); halaman mengulang/kosong = stop.
-        Alasan kosong dicatat di last_fetch_info buat status kartu.
+        GET tasks/list TANPA action= (capture Egi 27 Des 15:01),
+        ambil semua halaman sesuai list.pages (maks
+        MAX_TASK_PAGE=10), lalu filter client-side
+        platform=instagram + action follow/like (classify_tasks,
+        target @ dibuang follow_target). Tanpa filter left:
+        left berapa pun tetap boleh diambil. Yang tetap di-skip:
+        bukan IG, bukan follow/like, target tidak valid, tugas
+        terlarang (pending/Q review/blokir akun ini). Response
+        tanpa list.pages (shape lama): lanjut selama ada baris
+        baru, berhenti di halaman mengulang/kosong atau sudah
+        >=5 tugas bersih. Alasan kosong di last_fetch_info.
         """
-        follow, like, gagal, bersih = [], [], None, []
+        jenis = self.settings.get("jenis_tugas") or "semua"
+        rows_all, gagal, bersih = [], None, []
         terlihat = set()
-        info = {"halaman": 0, "baris": 0, "baris_mentah": 0,
-                "terlarang": 0, "target_invalid": 0}
-        for page in range(1, MAX_TASK_PAGE + 1):
-            baru = 0
-            jenis = self.settings.get("jenis_tugas") or "semua"
-            pasangan = [x for x in (("follow", follow), ("like", like))
-                        if jenis == "semua" or jenis == x[0]]
-            for action, acc in pasangan:
-                try:
-                    rows = self._task_rows(a, action, page)
-                    for row in rows:
-                        rid = row.get("id")
-                        if rid is not None and rid not in terlihat:
-                            terlihat.add(rid)
-                            baru += 1
-                    acc.extend(rows)
-                except Exception as e:
-                    gagal = gagal or e
-            info["halaman"] = page
-            bersih = []
-            info.update(baris=0, baris_mentah=len(follow) + len(like),
+        info = {"halaman": 0, "pages": 0, "total": 0, "baris": 0,
+                "baris_mentah": 0, "terlarang": 0,
+                "target_invalid": 0}
+
+        def saring():
+            hasil = []
+            info.update(baris=0, baris_mentah=len(rows_all),
                         terlarang=0, target_invalid=0)
-            for t in merge_tasks(follow, like):
+            for t in classify_tasks(rows_all, jenis):
                 row = t["row"]
                 info["baris"] += 1
                 if row.get("id") in terlarang:
@@ -1662,13 +1752,43 @@ class PrClient:
                 if t["action"] == "follow" and not follow_target(row):
                     info["target_invalid"] += 1
                     continue
-                bersih.append(t)
-            # Lewat 9 halaman cukup 1 tugas bersih: jangan fetch
-            # terus cuma buat mengumpulkan 5 alternatif.
-            if len(bersih) >= 5 or baru == 0 or (bersih and page >= 9):
+                hasil.append(t)
+            return hasil
+
+        pages_total = None
+        page = 1
+        while page <= MAX_TASK_PAGE:
+            try:
+                rows, meta = self._task_rows(a, page)
+            except Exception as e:
+                gagal = gagal or e
                 break
+            if meta.get("pages"):
+                pages_total = meta["pages"]
+                info["pages"] = pages_total
+            if meta.get("total"):
+                info["total"] = meta["total"]
+            baru = 0
+            for row in rows:
+                rid = row.get("id")
+                if rid is not None:
+                    if rid in terlihat:
+                        continue
+                    terlihat.add(rid)
+                rows_all.append(row)
+                baru += 1
+            info["halaman"] = page
+            bersih = saring()
+            if pages_total is not None:
+                # Ambil SEMUA halaman sesuai list.pages (maks 10),
+                # tidak berhenti dini walau halaman 1 sudah berisi.
+                if page >= min(pages_total, MAX_TASK_PAGE):
+                    break
+            elif baru == 0 or len(bersih) >= 5:
+                break
+            page += 1
         self.last_fetch_info = info
-        if not bersih and gagal and not (follow or like):
+        if not bersih and gagal:
             raise gagal
         return bersih
 
