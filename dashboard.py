@@ -445,8 +445,7 @@ function gambar(paksa){
  <div class="sub">${st.total} akun · ${esc(data.settings.jenis_tugas)} ·
  mode ${esc(data.settings.mode_akun)} · auto WD &gt; $0.10 ·
  penghasilan hari ini $${(st.earn_today||0).toFixed(4)} ·
- ${st.feedback} Feedback · ${st.suspend} Suspend · ${st.logout||0} Logout</div>
- ${st.circuit_until&&st.circuit_until>Date.now()/1000?`<div class="warn">Jeda otomatis pr.social (backoff/circuit breaker) sampai ${new Date(st.circuit_until*1000).toLocaleString("id-ID")}, lanjut sendiri sesudahnya.</div>`:""}</div>
+ ${st.feedback} Feedback · ${st.suspend} Suspend · ${st.logout||0} Logout</div></div>
  <div class="stats">
  <div class="stat"><div class="k">Aktif</div><b>${st.aktif}</b></div>
  <div class="stat"><div class="k">STOP</div><b>${st.stop}</b></div>

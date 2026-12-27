@@ -497,7 +497,8 @@ BLOCK_CLAIMED_DETIK = 2 * 3600      # anti-rebutan claim/submit
 BLOCK_GAGAL_DETIK = 2 * 3600        # target blank/private/dll
 BLOCK_PENUH_DETIK = 600             # SLOTS_TAKEN/TASK_IN_PROGRESS
 BLOCK_GONE_DETIK = 7 * 86400        # target IG_ACCOUNT_GONE
-START_BACKOFF = (60, 120, 300, 600) # Too many requests pr.social
+START_BACKOFF = (60, 120, 300, 600) # 429 pr.social: istirahat PER AKUN
+                                    # yang kena saja, naik bertahap
 PROXY_JEDA_DETIK = 20 * 60          # proxy gagal -> jeda akun
 
 
@@ -534,7 +535,8 @@ def bersihkan_sisa_proxy(a):
     return berubah
 MACET_BATAS = 3                     # MACET beruntun -> jeda akun
 MACET_JEDA_DETIK = 30 * 60
-CIRCUIT_BATAS = 20                  # error start beruntun -> pause global
+CIRCUIT_BATAS = 20                  # error start beruntun 1 akun ->
+                                    # jeda akun itu saja, bukan global
 CIRCUIT_JEDA_DETIK = 5 * 60
 
 
@@ -1712,15 +1714,21 @@ class Engine:
         # referensi sama, mutasi di sini ikut tersimpan saat save().
         self.full_until = self.store.full_until
         self.gone_until = self.store.gone_until
-        self.start_backoff_until = 0.0
-        self.start_backoff_level = 0
-        self.start_backoff_logged_until = 0.0
-        # Pacing global fetch+start + circuit breaker start error.
+        # Backoff 429 + circuit breaker PER AKUN (keputusan Egi
+        # 27 Des): yang kena Too many requests cuma akun itu yang
+        # istirahat, akun lain jalan terus. Dulu satu timestamp
+        # global: 1 akun kena 429 = semua akun berhenti 60-120
+        # detik, dan selama global itu akun lain ikut nabrak 429
+        # bergantian jadi tidak pernah kelar.
+        self._backoff_until = {}    # nama -> ts istirahat 429
+        self._backoff_level = {}    # nama -> level START_BACKOFF
+        self._circuit_until = {}    # nama -> ts jeda circuit
+        self._start_error_beruntun = {}  # nama -> hitungan error
+        # Pacing POST global tetap: gap antar POST start/api-check
+        # semua akun (bukan jeda istirahat, cuma antre giliran).
         self._pace_lock = threading.Lock()
         self._pace_next = 0.0
         self._pace_stop = {}    # thread id -> Event stop worker
-        self.circuit_until = 0.0
-        self._start_error_beruntun = 0
         self.pr.pacing = self._pace_global
         self.semaphore = _SemaphoreParalel(
             paralel_efektif(self.store.settings))
@@ -2887,6 +2895,11 @@ class Engine:
                             min(60, jeda), stop):
                         break
                     continue
+                # Istirahat 429/circuit akun INI saja, dicek di
+                # sini SEBELUM ambil slot paralel: akun istirahat
+                # tidak menahan slot, akun lain jalan terus.
+                if not self._start_backoff_wait(nama, stop):
+                    break
                 if not self._satu_tugas(a, stop):
                     kosong = int(s.get("jeda_cek_kosong_detik") or 60)
                     # Alasan kosong jangan ditimpa: tampil di kartu
@@ -2996,11 +3009,12 @@ class Engine:
                        "sistem")
         return dilakukan
 
-    # ----- pacing global + circuit breaker + proxy health -----
+    # ----- pacing POST global + backoff per akun + proxy health --
     def _pace_global(self, a=None, kind="post"):
-        """Gerbang global request pr.social.
+        """Gerbang request pr.social.
 
-        Backoff/circuit dicek sebelum TIAP request. Gap pacing hanya
+        Istirahat 429/circuit PER AKUN dicek sebelum tiap request
+        akun itu (akun lain tidak terpengaruh). Gap pacing hanya
         untuk POST (start/api-check): GET daftar tugas bebas gap,
         kalau tidak 22 akun antre 1 request/detik global dan terlihat
         stuck di stagger. Tanpa reservasi slot masa depan: dulu tiap
@@ -3020,7 +3034,7 @@ class Engine:
         except (TypeError, ValueError):
             gap = 4
         if gap <= 0:
-            return True     # pacing mati; backoff di atas tetap jalan
+            return True     # pacing mati; backoff per akun tetap jalan
         geser = (sum(nama.encode()) % 20) / 100.0  # anti bangun serempak
         while True:
             if stop is not None and stop.is_set():
@@ -3042,25 +3056,31 @@ class Engine:
                 time.sleep(min(tunggu, 0.5) + geser)
 
     def _catat_start_error(self, nama, sebab=""):
-        """Circuit breaker: error start beruntun -> pause global."""
+        """Circuit breaker PER AKUN: error start beruntun di akun
+        ini -> jeda akun ini saja, akun lain jalan terus."""
         with self.lock:
-            self._start_error_beruntun += 1
-            n = self._start_error_beruntun
-            if n >= CIRCUIT_BATAS and self.circuit_until <= time.time():
-                self.circuit_until = time.time() + CIRCUIT_JEDA_DETIK
-                self._start_error_beruntun = 0
+            n = self._start_error_beruntun.get(nama, 0) + 1
+            self._start_error_beruntun[nama] = n
+            if (n >= CIRCUIT_BATAS
+                    and self._circuit_until.get(nama, 0) <= time.time()):
+                self._circuit_until[nama] = \
+                    time.time() + CIRCUIT_JEDA_DETIK
+                self._start_error_beruntun[nama] = 0
             else:
                 return False
         self.store.log(
-            f"Circuit breaker: {n} error start beruntun ({sebab}), "
-            f"pause global {CIRCUIT_JEDA_DETIK // 60} menit, "
-            "lanjut otomatis sesudahnya.", "error", nama)
+            f"[{nama}] Circuit breaker: {n} error start beruntun "
+            f"({sebab}), akun ini saja jeda "
+            f"{CIRCUIT_JEDA_DETIK // 60} menit, akun lain jalan "
+            "terus, lanjut otomatis sesudahnya.", "error", nama)
         return True
 
-    def _catat_start_sukses(self):
+    def _catat_start_sukses(self, nama=""):
+        # Sukses akun ini mereset level backoff + hitungan error
+        # akun ini saja, bukan akun lain.
         with self.lock:
-            self._start_error_beruntun = 0
-            self.start_backoff_level = 0
+            self._start_error_beruntun[nama] = 0
+            self._backoff_level[nama] = 0
 
     def cek_proxy_akun(self, a, paksa=False):
         """Cek proxy akun LEWAT proxy ke endpoint ringan (exit IP).
@@ -3161,41 +3181,51 @@ class Engine:
         return self.cek_proxy_akun(a)
 
     def _start_backoff_wait(self, nama, stop):
-        """Backoff global start pr.social: semua akun berhenti start
-        bersama, bangun bergeser per akun (anti thundering herd)."""
+        """Istirahat 429/circuit akun INI saja.
+
+        Akun lain tidak ikut berhenti: dulu satu timestamp global
+        membuat semua akun jeda 60-120 detik tiap ada yang kena
+        Too many requests, dan akun lain bergantian kena 429
+        sesudahnya jadi jeda global tidak pernah kelar (Egi,
+        27 Des). Pacing POST global tetap mengantrekan request
+        supaya tidak serentak."""
+        if not nama:
+            return True
         with self.lock:
-            sampai = max(self.start_backoff_until, self.circuit_until)
+            sampai = max(self._backoff_until.get(nama, 0),
+                         self._circuit_until.get(nama, 0))
         sisa = sampai - time.time()
         if sisa <= 0:
             return True
-        geser = (sum(nama.encode()) % 61)
         return self._sleep_countdown(
-            nama, "backoff pr.social", "jeda global pr.social",
-            sisa + geser, stop)
+            nama, "backoff pr.social",
+            "akun ini saja istirahat (429 pr.social, bukan "
+            "suspend), akun lain jalan terus",
+            sisa, stop)
 
     def _catat_start_rate_limit(self, nama):
+        """Catat 429 untuk akun ini saja: istirahat 60 detik,
+        kena lagi sesudah habis naik 120/300/600 (level per
+        akun, reset saat start akun ini sukses)."""
         now = time.time()
         with self.lock:
-            if self.start_backoff_until > now:
-                # Request in-flight yang gagal saat backoff sudah
-                # aktif BUKAN pelanggaran baru: jangan perpanjang.
-                # Dulu 22 akun gagal bersamaan menaikkan 60->120->
-                # 300 dtk sendiri. Level naik hanya kalau kena
-                # lagi SESUDAH backoff habis.
-                return max(1, int(self.start_backoff_until - now))
-            level = min(self.start_backoff_level,
+            sampai = self._backoff_until.get(nama, 0)
+            if sampai > now:
+                # Request in-flight akun yang sama gagal saat
+                # istirahatnya sudah aktif BUKAN pelanggaran baru:
+                # jangan perpanjang. Level naik hanya kalau kena
+                # lagi SESUDAH istirahat habis.
+                return max(1, int(sampai - now))
+            level = min(self._backoff_level.get(nama, 0),
                         len(START_BACKOFF) - 1)
             tunggu = START_BACKOFF[level]
-            self.start_backoff_level = min(level + 1,
-                                           len(START_BACKOFF) - 1)
-            self.start_backoff_until = now + tunggu
-            log = self.start_backoff_logged_until < self.start_backoff_until
-            self.start_backoff_logged_until = self.start_backoff_until
-        if log:
-            self.store.log(
-                f"pr.social Too many requests saat start: backoff global "
-                f"{tunggu} detik untuk semua akun (bukan suspend).",
-                "error", nama)
+            self._backoff_level[nama] = min(
+                level + 1, len(START_BACKOFF) - 1)
+            self._backoff_until[nama] = now + tunggu
+        self.store.log(
+            f"[{nama}] pr.social Too many requests saat start: "
+            f"akun ini saja istirahat {tunggu} detik, akun lain "
+            "jalan terus (bukan suspend).", "error", nama)
         return tunggu
 
     def _satu_tugas(self, a, stop):
@@ -3275,8 +3305,10 @@ class Engine:
             except Exception as e:
                 if "too many requests" in str(e).lower():
                     tunggu = self._catat_start_rate_limit(nama)
-                    self._set_status(nama, "backoff pr.social",
-                                     f"tunggu {tunggu} detik")
+                    self._set_status(
+                        nama, "backoff pr.social",
+                        f"akun ini saja istirahat {tunggu} detik "
+                        "(429, bukan suspend)")
                     return True
                 self._catat_start_error(nama, "fetch pr.social")
                 self._set_status(nama, "macet", f"pr.social: {e}")
@@ -3339,7 +3371,8 @@ class Engine:
                             tunggu = self._catat_start_rate_limit(nama)
                             self._set_status(
                                 nama, "backoff pr.social",
-                                f"tunggu {tunggu} detik", target)
+                                f"akun ini saja istirahat {tunggu} "
+                                "detik (429, bukan suspend)", target)
                             return True
                         if kode == "IG_ACCOUNT_GONE":
                             with self.lock:
@@ -3376,7 +3409,7 @@ class Engine:
                         penuh += 1
                         continue
                     claimed = True
-                    self._catat_start_sukses()
+                    self._catat_start_sukses(nama)
                     if tid not in a.setdefault("claimed", []):
                         a["claimed"].append(tid)
                     a["claimed"] = a["claimed"][-100:]
@@ -3718,8 +3751,8 @@ class Engine:
             "kernel_credits": total_credits,
             "kernel_sisa_est": sisa_est,
             "earn_today": round(sum(x["earn_today"] for x in akun), 4),
-            "circuit_until": int(max(self.circuit_until,
-                                     self.start_backoff_until)),
+            # Tidak ada jeda global lagi: backoff 429/circuit
+            # per akun, tampil sebagai countdown di kartu akunnya.
             "surfing_aktif": bool(self.store.settings.get("surfing_aktif")),
             "unfollow_aktif": bool(self.store.settings.get("unfollow_aktif")),
         }

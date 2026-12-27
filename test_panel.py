@@ -875,10 +875,12 @@ def test_log_profile_backoff_gone_bukti():
                    "action": "follow"}])
     e.pr._post = lambda akun, path, body=None: {
         "ok": False, "error": "Too many requests. Please slow down."}
-    cek("start Too many requests: backoff global, bukan spam tugas lain",
+    cek("start Too many requests: backoff akun ini saja, bukan spam tugas lain",
         e._satu_tugas(a, threading.Event()) is True
-        and e.start_backoff_until > time.time() + 50
-        and 12 not in eng.blocked_ids(a))
+        and e._backoff_until["akun_log"] > time.time() + 50
+        and "akun_lain" not in e._backoff_until
+        and 12 not in eng.blocked_ids(a)
+        and not a.get("suspend_parked"))
     e._catat_kernel(a, {"profile_id": "", "session_id": "sess-bukti",
                        "attempts": 1, "info": "bukti"}, "k")
     cek("profile expired dibersihkan + bukti session tersimpan",
@@ -988,21 +990,63 @@ def test_fix_egi_proxy_dan_pacing():
     e2.semaphore.release()
     th.join(5)
     cek("fetch jalan sesudah slot bebas", fetch["n"] == 1)
-    # backoff diperpanjang + circuit breaker + log grup
+    # backoff 429 PER AKUN (Egi 27 Des): yang kena cuma akun itu
+    # istirahat, akun lain jalan terus, bukan jeda global
+    tunggu_a = e._catat_start_rate_limit("a")
+    sampai_a = e._backoff_until["a"]
+    cek("429: akun kena istirahat 60 detik",
+        tunggu_a == 60 and sampai_a > time.time() + 50)
+    cek("429: akun lain tidak ikut istirahat",
+        "b" not in e._backoff_until
+        and e._start_backoff_wait("b", threading.Event()) is True)
     e._catat_start_rate_limit("a")
-    sampai1 = e.start_backoff_until
-    e._catat_start_rate_limit("b")
-    cek("backoff tidak diperpanjang request in-flight bersamaan",
-        e.start_backoff_until == sampai1)
-    e.start_backoff_until = time.time() - 1
-    e._catat_start_rate_limit("c")
-    cek("kena lagi sesudah backoff habis naik level 120",
-        e.start_backoff_until > time.time() + 100)
-    e.start_backoff_until = 0
+    cek("backoff akun sama tidak diperpanjang in-flight bersamaan",
+        e._backoff_until["a"] == sampai_a)
+    tunggu_b = e._catat_start_rate_limit("b")
+    cek("akun lain kena 429 mulai levelnya sendiri 60, bukan 120",
+        tunggu_b == 60 and e._backoff_until["a"] == sampai_a)
+    e._backoff_until["a"] = time.time() - 1
+    tunggu_a2 = e._catat_start_rate_limit("a")
+    cek("akun sama kena lagi sesudah habis naik level 120",
+        tunggu_a2 == 120
+        and e._backoff_until["a"] > time.time() + 100
+        and e._backoff_until["b"] < time.time() + 100)
+    e._catat_start_sukses("a")
+    e._backoff_until["a"] = time.time() - 1
+    cek("start sukses reset level akun itu saja",
+        e._catat_start_rate_limit("a") == 60
+        and e._backoff_level["b"] == 1)
+    cek("log 429 bunyi akun ini saja, bukan global/suspend",
+        any("akun ini saja istirahat" in ev["text"]
+            and "bukan suspend" in ev["text"]
+            for ev in store.events)
+        and not any("backoff global" in ev["text"]
+                    or "semua akun" in ev["text"]
+                    for ev in store.events))
+    # circuit breaker juga per akun
     for _ in range(eng.CIRCUIT_BATAS):
         e._catat_start_error("a", "dummy")
-    cek("circuit breaker pause global",
-        e.circuit_until > time.time() + 60)
+    cek("circuit breaker jeda akun itu saja, akun lain bebas",
+        e._circuit_until["a"] > time.time() + 60
+        and "b" not in e._circuit_until
+        and e._start_backoff_wait("c", threading.Event()) is True)
+    cek("tidak ada jeda global di stats dashboard",
+        "circuit_until" not in e.public_status()["stats"])
+    # gerbang request: akun istirahat tertahan, akun lain lolos
+    stop_cek = threading.Event()
+    stop_cek.set()
+    e._pace_stop[threading.get_ident()] = stop_cek
+    try:
+        lolos_b = e._pace_global({"nama": "c"}, kind="get") is True
+        try:
+            e._pace_global({"nama": "a"}, kind="get")
+            tertahan_a = False
+        except Exception:
+            tertahan_a = True
+    finally:
+        e._pace_stop.pop(threading.get_ident(), None)
+    cek("request akun lain lolos saat satu akun backoff 429",
+        lolos_b and tertahan_a)
     n0 = len(store.events)
     for _ in range(3):
         store.log("error sama dummy", "error", "a")

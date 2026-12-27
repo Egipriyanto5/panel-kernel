@@ -60,9 +60,13 @@ panel) — sekarang ditangani retry + log jelas, bukan macet diam.
   pacing 1 detik terlalu rapat dari IP VPS yang sama). GET daftar
   tugas single-flight + cache 45 detik antar akun, wallet tidak
   di-fetch tiap tugas sukses (saldo <2 menit dipakai). Backoff
-  Too many requests tidak diperpanjang request in-flight yang
-  gagal bersamaan; level naik hanya kalau kena lagi sesudah
-  backoff habis. Stagger Jalankan Semua tetap 15 detik/akun.
+  Too many requests **per akun**: yang kena 429 cuma akun itu
+  istirahat 60 detik (kena lagi sesudah habis naik 120/300/600,
+  reset saat start akun itu sukses), akun lain jalan terus —
+  bukan jeda global, bukan suspend. Tidak diperpanjang request
+  in-flight akun yang sama. Circuit breaker error start juga
+  per akun. Pacing POST global di atas tetap jalan. Stagger
+  Jalankan Semua tetap 15 detik/akun.
 - Rotate API key Kernel otomatis maks browser/key sesuai
   Setting (bawaan 5, plan Free); key penuh/kredit habis rotate ke key
   berikutnya, tugas yang sama dilanjut tidak di-skip.
