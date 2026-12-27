@@ -1192,9 +1192,10 @@ def _attempt_pakai(entry, account, settings, url, aksi):
 PR_TASKS_URL = "https://pr.social/tasks?net=instagram"
 PR_MULAI = ("Mulai", "Ambil tugas", "Ambil", "Kerjakan",
             "Lakukan tugas", "Buka tugas", "Start", "Take task")
-PR_SELESAI = ("Selesai", "Periksa", "Lapor", "Cek tugas", "Cek",
-              "Verifikasi", "Klaim", "Dapatkan", "Kirim",
-              "Done", "Check", "Report", "Submit", "Claim")
+PR_SELESAI = ("Check", "Verify", "Periksa", "Selesai", "Done",
+              "Submit", "Report", "Lapor", "Verifikasi", "Claim",
+              "Klaim", "Cek tugas", "Cek", "Confirm", "Konfirmasi",
+              "Complete", "Finish", "Dapatkan", "Kirim")
 
 def parse_pr_task_rows(texts):
     """Baris DOM pr.social -> tugas follow/like IG.
@@ -1267,12 +1268,69 @@ def _klik_teks(page, daftar, timeout_ms=4000):
                 loc = buat()
                 for i in range(min(loc.count(), 5)):
                     el = loc.nth(i)
-                    if el.is_visible():
+                    if el.is_visible() and el.is_enabled():
                         el.click(timeout=timeout_ms)
                         return teks
             except Exception:
                 continue
     return None
+
+def _klik_selesai_pr(page, target, detail_url=None,
+                     tunggu_ms=60000):
+    """Klik tombol Check/selesai pr.social sesudah follow/like.
+    Live 27 Des: sebagian langsung ketemu, sebagian tidak —
+    tombol bisa muncul sesudah timer, di bawah lipatan, atau
+    detail tugas hilang kalau balik ke daftar. Balik ke URL
+    detail tugas (bukan daftar), poll sampai 60 detik sambil
+    scroll; reload detail di tengah; terakhir coba daftar +
+    klik baris target. Return teks tombol yang terklik/None."""
+    tujuan = detail_url if detail_url and "pr.social" in detail_url \
+        else PR_TASKS_URL
+    try:
+        page.goto(tujuan, wait_until="commit", timeout=T_GOTO_MS)
+    except Exception:
+        pass
+    page.wait_for_timeout(2500)
+    lewat = 2500
+    reload_sudah = False
+    daftar_sudah = tujuan == PR_TASKS_URL
+    while True:
+        selesai = _klik_teks(page, PR_SELESAI, timeout_ms=2500)
+        if selesai:
+            return selesai
+        if lewat >= tunggu_ms:
+            return None
+        try:
+            page.mouse.wheel(0, 1800)
+        except Exception:
+            pass
+        page.wait_for_timeout(2500)
+        lewat += 2500
+        # Sekali reload detail (tombol timer kadang baru aktif
+        # sesudah reload), sekali pindah daftar + klik baris.
+        if not reload_sudah and lewat >= tunggu_ms // 3:
+            reload_sudah = True
+            try:
+                page.goto(tujuan, wait_until="commit",
+                          timeout=T_GOTO_MS)
+                page.wait_for_timeout(2500)
+                lewat += 2500
+            except Exception:
+                pass
+        elif not daftar_sudah and lewat >= (tunggu_ms * 2) // 3:
+            daftar_sudah = True
+            try:
+                page.goto(PR_TASKS_URL, wait_until="commit",
+                          timeout=T_GOTO_MS)
+                page.wait_for_timeout(2500)
+                lewat += 2500
+                loc = page.get_by_text("@" + target)
+                if loc.count() and loc.first.is_visible():
+                    loc.first.click(timeout=4000)
+                    page.wait_for_timeout(2000)
+                    lewat += 2000
+            except Exception:
+                pass
 
 def _pr_web_pakai(entry, account, settings, deps):
     """Ambil tugas dari WEB pr.social: scrape -> klik tugas ->
@@ -1359,6 +1417,10 @@ def _pr_web_pakai(entry, account, settings, deps):
     mulai = _klik_teks(page, PR_MULAI)
     if mulai:
         page.wait_for_timeout(2500)
+    # URL detail tugas: sesudah follow balik ke SINI, bukan
+    # daftar tugas (di daftar tombol Check sering tidak ada).
+    detail_url = page.url if "pr.social" in (page.url or "") \
+        else PR_TASKS_URL
     teks_detail = _page_text(page)
     selesai_ada = any(k.lower() in teks_detail.lower()
                       for k in PR_SELESAI)
@@ -1395,25 +1457,9 @@ def _pr_web_pakai(entry, account, settings, deps):
                      f"tombol {aksi} IG @{target} tidak ketemu; "
                      "screenshot bukti disimpan", tugas=dipilih)
     page.wait_for_timeout(random.randint(2500, 4000))
-    # Balik ke pr.social, klik selesai/lapor/cek.
-    try:
-        page.goto(PR_TASKS_URL, wait_until="commit",
-                  timeout=T_GOTO_MS)
-    except Exception:
-        pass
-    page.wait_for_timeout(3000)
-    selesai = _klik_teks(page, PR_SELESAI)
-    if not selesai:
-        # Tugas mungkin di tab Tugas saya / detail: coba klik lagi
-        # baris target lalu tombol selesai.
-        try:
-            loc = page.get_by_text("@" + target)
-            if loc.count() and loc.first.is_visible():
-                loc.first.click(timeout=4000)
-                page.wait_for_timeout(2000)
-                selesai = _klik_teks(page, PR_SELESAI)
-        except Exception:
-            pass
+    # Balik ke detail tugas pr.social, poll tombol Check/
+    # selesai sampai 60 detik (timer/scroll/reload).
+    selesai = _klik_selesai_pr(page, target, detail_url)
     if not selesai:
         _screenshot(page, account)
         return hasil("macet",

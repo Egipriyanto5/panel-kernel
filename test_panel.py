@@ -2458,6 +2458,44 @@ def test_web_pr_dan_anti_rebutan():
     cek("inflight + pending aktif akun lain tetap tidak direbut",
         3000 in larang and 2001 in larang)
     e.stop_all()
+    # Tombol Check muncul sesudah timer: poll di URL detail
+    # tugas (bukan daftar) + scroll sampai ketemu; tidak
+    # ketemu sampai batas = None (tidak klaim sukses).
+    class _Mouse:
+        def __init__(self): self.scroll = 0
+        def wheel(self, x, y): self.scroll += 1
+    class _Page:
+        def __init__(self):
+            self.url = "https://www.instagram.com/target/"
+            self.goto_ke = []
+            self.mouse = _Mouse()
+        def goto(self, url, **kw):
+            self.goto_ke.append(url); self.url = url
+        def wait_for_timeout(self, ms): pass
+        def get_by_text(self, t): raise Exception("tidak ada")
+    asli_klik = sb._klik_teks
+    panggilan = {"n": 0}
+    def klik_nanti(page, daftar, timeout_ms=4000):
+        panggilan["n"] += 1
+        return "Check" if panggilan["n"] >= 4 else None
+    sb._klik_teks = klik_nanti
+    try:
+        p = _Page()
+        hasil_klik = sb._klik_selesai_pr(
+            p, "target", "https://pr.social/tasks/123")
+        cek("Check telat: poll URL detail + scroll sampai ketemu",
+            hasil_klik == "Check"
+            and p.goto_ke[0] == "https://pr.social/tasks/123"
+            and p.mouse.scroll >= 2)
+        sb._klik_teks = lambda page, daftar, timeout_ms=4000: None
+        p2 = _Page()
+        cek("Check tidak pernah muncul = None, reload+daftar dicoba",
+            sb._klik_selesai_pr(p2, "target",
+                                "https://pr.social/tasks/123",
+                                tunggu_ms=15000) is None
+            and sb.PR_TASKS_URL in p2.goto_ke)
+    finally:
+        sb._klik_teks = asli_klik
 
 
 if __name__ == "__main__":
