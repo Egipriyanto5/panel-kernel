@@ -298,11 +298,18 @@ def release_session(api_key, session_id):
     jadi pengaman terakhir kalau DELETE gagal."""
     if not session_id:
         return 0.0
-    try:
-        requests.delete(f"{KERNEL_BASE}/browsers/{session_id}",
-                        headers=_headers(api_key), timeout=T_RELEASE)
-    except Exception:
-        pass
+    # DELETE yang gagal diam-diam = browser standby tetap makan
+    # slot concurrency sampai timeout 300 detik. Coba 2x; 404 =
+    # sudah terhapus, selesai. Status lain dicoba sekali lagi.
+    for _ in range(2):
+        try:
+            r = requests.delete(
+                f"{KERNEL_BASE}/browsers/{session_id}",
+                headers=_headers(api_key), timeout=T_RELEASE)
+            if r.status_code < 400 or r.status_code == 404:
+                break
+        except Exception:
+            pass
     return 0.0
 
 
@@ -942,7 +949,7 @@ def _buat_entry(api_key, account, settings, deps):
         # boleh dipakai/ditutup dari thread lain.
         "executor": concurrent.futures.ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="kernel-session"),
-        "thread_id": None,
+        "thread_id": None, "deps": deps,
     }
     try:
         _di_thread_entry(entry, lambda: _connect_entry(
@@ -977,6 +984,18 @@ def _connect_entry(entry, session, account, deps):
         context = (browser.contexts[0] if browser.contexts
                    else browser.new_context())
         entry["context"] = context
+        try:
+            pr_cookies = [{"name": n, "value": str(account.get(k) or ""),
+                           "domain": ".pr.social", "path": "/",
+                           "secure": True, "httpOnly": True}
+                          for n, k in (("door", "cookie_door"),
+                                       ("token", "cookie_token"),
+                                       ("kd", "cookie_kd"))
+                          if account.get(k)]
+            if pr_cookies:
+                context.add_cookies(pr_cookies)
+        except Exception:
+            pass
         entry["bukti"] = _inject_cookies(
             context, account, profile_id=entry.get("profile_id") or "",
             api_key=entry.get("api_key") or "",
@@ -1010,6 +1029,7 @@ def _attempt_once(api_key, account, settings, url, aksi, deps):
                 entry["on_release"] = deps["on_session_release"]
             entry["release_fn"] = deps.get(
                 "release_session", release_session)
+            entry["deps"] = deps
         else:
             # Expired/berubah/STOP: lepas dulu, buat baru di bawah.
             _lepas_entry(lama, lama.get("release_fn"))
@@ -1073,6 +1093,9 @@ def _attempt_pakai(entry, account, settings, url, aksi):
                 "ig_cookie_injected": bool(bukti.get("injected")),
                 "ig_cookie_marker": bukti.get("marker")}
 
+    if aksi == "pr_web":
+        return _pr_web_pakai(entry, account, settings,
+                             entry.get("deps") or {})
     if not bukti.get("sessionid_ada"):
         return hasil("login",
                      "cookie sessionid tidak terbaca di profile; "
@@ -1163,6 +1186,248 @@ def _attempt_pakai(entry, account, settings, url, aksi):
                                else "") + "; " + _bukti_login(
                                    bukti, settings, profile_id, page),
                  clicked=True)
+
+
+# ---------- pr.social WEB (bukan API) ----------
+PR_TASKS_URL = "https://pr.social/tasks?net=instagram"
+PR_MULAI = ("Mulai", "Ambil tugas", "Ambil", "Kerjakan",
+            "Lakukan tugas", "Buka tugas", "Start", "Take task")
+PR_SELESAI = ("Selesai", "Periksa", "Lapor", "Cek tugas", "Cek",
+              "Verifikasi", "Klaim", "Dapatkan", "Kirim",
+              "Done", "Check", "Report", "Submit", "Claim")
+
+def parse_pr_task_rows(texts):
+    """Baris DOM pr.social -> tugas follow/like IG.
+    Fixture screenshot Egi: 'Ikuti di Instagram @target ·
+    1,300 tersisa $0.0019'. Target @, reward $, left tersisa."""
+    hasil, terlihat = [], set()
+    for teks in texts or []:
+        t = " ".join(str(teks or "").split())
+        rendah = t.lower()
+        if "instagram" not in rendah:
+            continue
+        if any(k in rendah for k in ("komentar", "comment", "bagikan",
+                                     "share", "tonton", "view",
+                                     "subscribe", "langganan")):
+            continue
+        if any(k in rendah for k in ("sukai", "like")):
+            aksi = "like"
+        elif any(k in rendah for k in ("ikuti", "follow")):
+            aksi = "follow"
+        else:
+            continue
+        m = re.search(r"@([A-Za-z0-9._]{1,30})", t)
+        if not m:
+            continue
+        target = m.group(1).rstrip(".")
+        kunci = (aksi, target.lower())
+        if kunci in terlihat:
+            continue
+        terlihat.add(kunci)
+        r = re.search(r"\$\s*([0-9]+(?:[.,][0-9]+)?)", t)
+        reward = float(r.group(1).replace(",", ".")) if r else 0.0
+        left = None
+        lm = re.search(r"([0-9][0-9.,]*)\s*(?:tersisa|left)", rendah)
+        if lm:
+            left = int(re.sub(r"[^0-9]", "", lm.group(1)) or 0)
+        hasil.append({"action": aksi, "target": target,
+                      "reward": reward, "left": left, "teks": t[:200]})
+    hasil.sort(key=lambda x: -x["reward"])
+    return hasil
+
+def _scrape_pr_tasks(page):
+    try:
+        texts = page.evaluate("""() => {
+          const out = [];
+          const els = document.querySelectorAll(
+            'a,button,[role=button],li,div');
+          for (const el of els) {
+            const t = (el.innerText || '').trim();
+            if (t.length < 10 || t.length > 220) continue;
+            if (!t.includes('@')) continue;
+            if (!/instagram/i.test(t)) continue;
+            out.push(t);
+          }
+          return out.slice(0, 400);
+        }""") or []
+    except Exception:
+        texts = []
+    if not texts:
+        texts = [x for x in _page_text(page).split("\n") if "@" in x]
+    return parse_pr_task_rows(texts)
+
+def _klik_teks(page, daftar, timeout_ms=4000):
+    for teks in daftar:
+        for buat in (lambda t=teks: page.get_by_role(
+                         "button", name=re.compile(
+                             "^" + re.escape(t), re.I)),
+                     lambda t=teks: page.get_by_text(
+                         re.compile("^" + re.escape(t), re.I))):
+            try:
+                loc = buat()
+                for i in range(min(loc.count(), 5)):
+                    el = loc.nth(i)
+                    if el.is_visible():
+                        el.click(timeout=timeout_ms)
+                        return teks
+            except Exception:
+                continue
+    return None
+
+def _pr_web_pakai(entry, account, settings, deps):
+    """Ambil tugas dari WEB pr.social: scrape -> klik tugas ->
+    klik mulai -> follow/like IG -> balik klik selesai/lapor.
+    deps: klaim(action,target)->bool anti-rebutan inflight,
+    terlarang=set target akun ini, jenis=follow/like/semua."""
+    page = entry["page"]
+    bukti = entry["bukti"]
+    profile_id = entry["profile_id"]
+    session_id = entry["session"].get("id") or ""
+    def hasil(status, info, clicked=False, tugas=None):
+        d = {"status": status, "info": info, "clicked": clicked,
+             "profile_id": profile_id, "session_id": session_id,
+             "profile_recreated": entry["profile_recreated"],
+             "ig_cookie_injected": bool(bukti.get("injected")),
+             "ig_cookie_marker": bukti.get("marker")}
+        if tugas:
+            d.update({"pr_action": tugas["action"],
+                      "pr_target": tugas["target"],
+                      "pr_reward": tugas.get("reward") or 0})
+        return d
+    if not (account.get("cookie_token") and account.get("cookie_kd")):
+        return hasil("macet", "cookie pr.social belum lengkap "
+                              "(token/kd kosong), web tidak dibuka")
+    try:
+        page.goto(PR_TASKS_URL, wait_until="commit",
+                  timeout=T_GOTO_MS)
+    except Exception as e:
+        if _is_timeout_error(e):
+            raise StageTimeout("goto pr.social", type(e).__name__)
+        return hasil("macet", f"buka pr.social gagal: {e}")
+    page.wait_for_timeout(4000)
+    teks_awal = _page_text(page)
+    if "/login" in (page.url or "") or \
+            "masuk" in teks_awal.lower()[:500] and "@" not in teks_awal:
+        _screenshot(page, account)
+        return hasil("macet", "pr.social web minta login, cookie "
+                              "ditolak; screenshot bukti disimpan")
+    # Scroll muat daftar + halaman berikutnya bila ada tombolnya.
+    tugas_list = []
+    for _ in range(6):
+        tugas_list = _scrape_pr_tasks(page)
+        if len(tugas_list) >= 20:
+            break
+        try:
+            page.mouse.wheel(0, 2500)
+        except Exception:
+            pass
+        page.wait_for_timeout(1200)
+    jenis = deps.get("jenis") or "semua"
+    terlarang = {str(x).lower() for x in deps.get("terlarang") or []}
+    klaim = deps.get("klaim") or (lambda a, t: True)
+    dipilih = None
+    for t in tugas_list:
+        if jenis in ("follow", "like") and t["action"] != jenis:
+            continue
+        if t["target"].lower() in terlarang:
+            continue
+        if klaim(t["action"], t["target"]):
+            dipilih = t
+            break
+    if dipilih is None:
+        return hasil("nunggu",
+                     f"web pr.social: {len(tugas_list)} tugas "
+                     "terbaca, semua terlarang/direbut akun lain/"
+                     "jenis tidak cocok")
+    target, aksi = dipilih["target"], dipilih["action"]
+    # Klik baris tugasnya.
+    diklik = None
+    try:
+        loc = page.get_by_text("@" + target)
+        if loc.count() and loc.first.is_visible():
+            loc.first.click(timeout=6000)
+            diklik = "@" + target
+    except Exception:
+        diklik = None
+    if not diklik:
+        _screenshot(page, account)
+        return hasil("macet",
+                     f"web pr.social: baris tugas @{target} tidak "
+                     "bisa diklik; screenshot bukti disimpan",
+                     tugas=dipilih)
+    page.wait_for_timeout(2500)
+    mulai = _klik_teks(page, PR_MULAI)
+    if mulai:
+        page.wait_for_timeout(2500)
+    teks_detail = _page_text(page)
+    selesai_ada = any(k.lower() in teks_detail.lower()
+                      for k in PR_SELESAI)
+    if not mulai and not selesai_ada:
+        _screenshot(page, account)
+        return hasil("macet",
+                     "web pr.social: tombol mulai/selesai tidak "
+                     f"ketemu sesudah klik tugas @{target}; tombol "
+                     "terlihat: " + _label_tombol(page) +
+                     "; screenshot bukti disimpan", tugas=dipilih)
+    # Follow/like di IG (tab sama, cookie IG profile yang sama).
+    url_ig = f"https://www.instagram.com/{target}/"
+    try:
+        page.goto(url_ig, wait_until="commit", timeout=T_GOTO_MS)
+    except Exception as e:
+        if _is_timeout_error(e):
+            raise StageTimeout("goto IG", type(e).__name__)
+        return hasil("macet", f"buka IG @{target} gagal: {e}",
+                     tugas=dipilih)
+    _tunggu_siap(page, aksi)
+    _dismiss_dialogs(page)
+    status = classify_page(_page_text(page), page.url)
+    if status not in ("ok", "private", "blank"):
+        return hasil(status, f"halaman IG @{target}: {status}",
+                     tugas=dipilih)
+    try:
+        teks_klik = (_klik_follow(page) if aksi == "follow"
+                     else _klik_like(page))
+    except TargetUnavailable as e:
+        return hasil(e.status, str(e), tugas=dipilih)
+    if not teks_klik:
+        _screenshot(page, account)
+        return hasil("macet",
+                     f"tombol {aksi} IG @{target} tidak ketemu; "
+                     "screenshot bukti disimpan", tugas=dipilih)
+    page.wait_for_timeout(random.randint(2500, 4000))
+    # Balik ke pr.social, klik selesai/lapor/cek.
+    try:
+        page.goto(PR_TASKS_URL, wait_until="commit",
+                  timeout=T_GOTO_MS)
+    except Exception:
+        pass
+    page.wait_for_timeout(3000)
+    selesai = _klik_teks(page, PR_SELESAI)
+    if not selesai:
+        # Tugas mungkin di tab Tugas saya / detail: coba klik lagi
+        # baris target lalu tombol selesai.
+        try:
+            loc = page.get_by_text("@" + target)
+            if loc.count() and loc.first.is_visible():
+                loc.first.click(timeout=4000)
+                page.wait_for_timeout(2000)
+                selesai = _klik_teks(page, PR_SELESAI)
+        except Exception:
+            pass
+    if not selesai:
+        _screenshot(page, account)
+        return hasil("macet",
+                     f"{teks_klik} @{target} terjadi, tapi tombol "
+                     "selesai/lapor pr.social tidak ketemu; "
+                     "screenshot bukti disimpan, tidak klaim sukses",
+                     clicked=True, tugas=dipilih)
+    page.wait_for_timeout(3000)
+    return hasil("ok",
+                 f"web pr.social: klik tugas @{target}"
+                 + (f", tombol {mulai}" if mulai else "")
+                 + f", {teks_klik}, tombol {selesai}; "
+                 + _bukti_login(bukti, settings, profile_id, page),
+                 clicked=True, tugas=dipilih)
 
 
 def _jalankan(api_key, account, settings, url, aksi=None, _deps=None):
@@ -1287,6 +1552,14 @@ def do_action(api_key, account, settings, action, target, _deps=None):
     deps.setdefault("attempt_once", _attempt_dengan_credits)
     return _jalankan(api_key, account, settings, url, aksi=action,
                      _deps=deps)
+
+
+def do_pr_task_web(api_key, account, settings, _deps=None):
+    """Satu tugas penuh lewat WEB pr.social + IG, tanpa API tugas."""
+    deps = dict(_deps or {})
+    deps.setdefault("attempt_once", _attempt_dengan_credits)
+    return _jalankan(api_key, account, settings, PR_TASKS_URL,
+                     aksi="pr_web", _deps=deps)
 
 
 def health_check(api_key, account, settings, _deps=None):

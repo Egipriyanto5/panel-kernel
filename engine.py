@@ -1445,8 +1445,7 @@ class Store:
         self.events = list(data.get("events") or [])[-int(self.settings.get("batas_log") or 2000):]
         bl = data.get("global_blacklist") or {}
         now = time.time()
-        for nama_bl, tujuan in (("gone", self.gone_until),
-                                ("full", self.full_until)):
+        for nama_bl, tujuan in (("gone", self.gone_until),):
             mentah_bl = bl.get(nama_bl) if isinstance(bl, dict) else None
             if isinstance(mentah_bl, dict):
                 for k, v in mentah_bl.items():
@@ -1620,7 +1619,7 @@ class PrClient:
         10/halaman, list.pages=4, total=37. Dengan action=follow
         server balas response kunci error. Filter follow/like
         dilakukan client-side di classify_tasks."""
-        kunci = page
+        kunci = (str(a.get("nama") or ""), page)
         # Single-flight: cache kedaluwarsa + 22 akun fetch halaman
         # sama bersamaan = stampede GET ke pr.social (Too many
         # requests). Satu akun fetch, yang lain tunggu lalu pakai
@@ -2740,10 +2739,14 @@ class Engine:
             larang |= {tid for tid, n in self.inflight.items()
                        if n != a["nama"]}
             # Prune in-place: dict ini milik Store (persisten).
-            for kamus in (self.full_until, self.gone_until):
+            # full_until (SLOTS_TAKEN/macet) TIDAK global lagi:
+            # 20 akun daftar sama -> semua tugas penuh global,
+            # semua akun kelaparan (27 Des 15:12, 32/32 terlarang).
+            self.full_until.clear()
+            for kamus in (self.gone_until,):
                 for k in [k for k, v in kamus.items() if v <= now]:
                     del kamus[k]
-            for kamus in (self.full_until, self.gone_until):
+            for kamus in (self.gone_until,):
                 for k in kamus:
                     larang.add(k)
                     if str(k).isdigit():
@@ -2756,10 +2759,13 @@ class Engine:
         # global penuh/gone; tugas yang sudah dikerjakan akun lain
         # tetap boleh diambil akun ini (tiap akun dapat bayaran).
         for lain in self.store.accounts:
-            if lain["nama"] != a["nama"]:
-                if isinstance(lain.get("pending"), dict) and \
-                        lain["pending"].get("task_id"):
-                    larang.add(lain["pending"]["task_id"])
+            if lain["nama"] != a["nama"] and \
+                    lain["nama"] in self.running:
+                pend = lain.get("pending")
+                if isinstance(pend, dict) and pend.get("task_id"):
+                    umur = now - float(pend.get("time") or now)
+                    if umur < 1800:
+                        larang.add(pend["task_id"])
         return larang
 
     def _catat_cap(self, a, action):
@@ -3409,332 +3415,129 @@ class Engine:
             self._set_status(nama, "proxy gagal",
                              a.get("rest_info") or "proxy gagal")
             return True
-        # Ronde ulang: kalau semua tugas ronde ini penuh, tugas penuh
-        # diblokir global 10 menit lalu fetch lagi cari tugas lain —
-        # tidak parkir "semua tugas penuh" mencoba daftar yang sama.
-        for ronde in range(3):
-            if not self._start_backoff_wait(nama, stop):
-                return True
-            self._set_status(nama, "ambil tugas",
-                             "ambil daftar tugas pr.social")
-            try:
-                if not a.get("account_id"):
-                    self.pr.fetch_profile(a)
-                    self.store.save()
-                tugas_list = self.pr.fetch_tasks(a, self._terlarang(a))
-            except Exception as e:
-                if "too many requests" in str(e).lower():
-                    tunggu = self._catat_start_rate_limit(nama)
-                    self._set_status(
-                        nama, "backoff pr.social",
-                        f"akun ini saja istirahat {tunggu} detik "
-                        "(429, bukan suspend)")
-                    return True
-                self._catat_start_error(nama, "fetch pr.social")
-                self._set_status(nama, "macet", f"pr.social: {e}")
-                self.store.log(f"[{nama}] pr.social error: {e}",
-                               "error", nama)
-                return False
-            if not tugas_list:
-                fi = getattr(self.pr, "last_fetch_info", {}) or {}
-                self._set_status(
-                    nama, "nunggu",
-                    "tidak ada tugas follow/like IG yang bisa "
-                    f"diambil (cek {fi.get('halaman', 0)} halaman, "
-                    f"{fi.get('terlarang', 0)} sudah dikerjakan/"
-                    f"diblokir, {fi.get('target_invalid', 0)} "
-                    "target tidak valid)")
-                return False
-            penuh = 0
-            kuota_tunggu = None
-            for tugas in tugas_list:
-                if stop.is_set():
-                    return True
-                if tugas.get("action") not in ("follow", "like"):
-                    continue
-                row, tid = tugas["row"], tugas["row"].get("id")
-                target = (parse_like_target(row)
-                          if tugas["action"] == "like"
-                          else follow_target(row))
-                if not target:
-                    block_task(a, tid, BLOCK_GAGAL_DETIK)
-                    penuh += 1
-                    continue
+        # Ambil tugas WEB pr.social di browser Kernel (perintah
+        # Egi 27 Des 15:13): scrape daftar, klik tugas + mulai,
+        # follow/like IG, balik klik selesai/lapor. API
+        # tasks/list/start/report TIDAK dipakai lagi.
+        terlarang_target = set()
+        for tid in blocked_ids(a):
+            t = str(tid)
+            if t.startswith("target:"):
+                terlarang_target.add(t[7:])
+        for f in a.get("followed") or []:
+            if f.get("target"):
+                terlarang_target.add(str(f["target"]).lower())
+        dipilih = {}
+        def klaim(aksi, target):
+            kunci = "web:" + str(target).lower()
+            with self.lock:
+                if kunci in self.inflight:
+                    return False
+                self.inflight[kunci] = nama
+            dipilih.update(action=aksi, target=target, kunci=kunci)
+            a["pending"] = {"task_id": kunci, "action": aksi,
+                            "target": target, "clicked": False,
+                            "uncertain": False, "time": time.time()}
+            self.store.save()
+            self._set_status(nama, aksi, "web pr.social", target)
+            return True
+        try:
+            hasil, _key = self._kernel_rotate(
+                nama, a,
+                lambda k: kernel_browser.do_pr_task_web(
+                    k, a, self.store.settings,
+                    _deps=dict(self._deps_kernel(nama),
+                               klaim=klaim,
+                               terlarang=terlarang_target,
+                               jenis=self.store.settings.get(
+                                   "jenis_tugas") or "semua")),
+                stop)
+        finally:
+            if dipilih.get("kunci"):
                 with self.lock:
-                    gone = self.gone_until.get(
-                        str(target).lower(), 0) > time.time()
-                if gone:
-                    block_task(a, tid, BLOCK_GONE_DETIK)
-                    penuh += 1
-                    continue
-                cukup, tunggu_kuota = kuota_cukup(
-                    a, self.store.settings, tugas["action"])
-                if not cukup:
-                    kuota_tunggu = tunggu_kuota
-                    continue    # coba tugas lain yang lebih murah
-                with self.lock:
-                    if tid in self.inflight:
-                        penuh += 1
-                        continue
-                    self.inflight[tid] = nama
-                claimed = False
-                try:
-                    if not self._pace_submit(a, stop):
-                        return True
-                    r = self.pr._post(
-                        a, f"/api/tasks/{tid}/start",
-                        {"social_account_id": int(a["account_id"])})
-                    if not r.get("ok"):
-                        kode = str(r.get("code") or r.get("error") or "")
-                        if "too many requests" in kode.lower() or \
-                                kode == "429":
-                            tunggu = self._catat_start_rate_limit(nama)
-                            self._set_status(
-                                nama, "backoff pr.social",
-                                f"akun ini saja istirahat {tunggu} "
-                                "detik (429, bukan suspend)", target)
-                            return True
-                        if kode == "IG_ACCOUNT_GONE":
-                            with self.lock:
-                                expiry = time.time() + BLOCK_GONE_DETIK
-                                self.gone_until[str(tid)] = expiry
-                                self.gone_until[
-                                    str(target).lower()] = expiry
-                            block_task(a, tid, BLOCK_GONE_DETIK)
-                            self.store.save()
-                            penuh += 1
-                            continue
-                        if kode in ("SLOTS_TAKEN", "TASK_IN_PROGRESS"):
-                            with self.lock:
-                                self.full_until[str(tid)] = \
-                                    time.time() + BLOCK_PENUH_DETIK
-                            self.store.save()
-                            penuh += 1
-                            continue
-                        if kode == "COOLDOWN":
-                            tunggu = parse_cooldown_wait(r)
-                            self._sleep_countdown(
-                                nama, "cooldown pr.social",
-                                "cooldown dari pr.social", tunggu, stop,
-                                target)
-                            return True
-                        # Kode lain: blokir tugas ini saja, lanjut lain.
-                        block_task(a, tid, BLOCK_PENUH_DETIK)
-                        self.store.save()
-                        self.store.log(
-                            f"[{nama}] start tugas {tid} ditolak "
-                            f"{kode or r}, lanjut tugas lain.",
-                            "error", nama)
-                        self._catat_start_error(nama, kode or "ditolak")
-                        penuh += 1
-                        continue
-                    claimed = True
-                    self._catat_start_sukses(nama)
-                    if tid not in a.setdefault("claimed", []):
-                        a["claimed"].append(tid)
-                    a["claimed"] = a["claimed"][-100:]
-                    block_task(a, tid, BLOCK_CLAIMED_DETIK)
-                    a["pending"] = {"task_id": tid,
-                                    "action": tugas["action"],
-                                    "target": target, "clicked": False,
-                                    "uncertain": False,
-                                    "time": time.time()}
-                    # Cap/jeda/kuota BELUM dicatat: claim/gagal sebelum
-                    # klik bukan aksi. Dicatat hanya saat klik nyata.
-                    self.store.save()
-                    self._set_status(nama, tugas["action"], "", target)
-                    tahan = int(self.store.settings.get(
-                        "tahan_tugas_detik") or 0)
-                    if tahan:
-                        if not self._sleep_countdown(
-                                nama, "tahan tugas",
-                                "tahan sebelum aksi Kernel", tahan, stop,
-                                target):
-                            clear_pending_lama(a)
-                            self.store.save()
-                            return True
-                        self._set_status(nama, tugas["action"], "", target)
-                    hasil, api_key = self._kernel_rotate(
-                        nama, a,
-                        lambda k: kernel_browser.do_action(
-                            k, a, self.store.settings,
-                            tugas["action"], target,
-                            _deps=self._deps_kernel(nama)), stop)
-                    if hasil.get("status") == "key_habis":
-                        # Semua key habis/penuh: pending TETAP,
-                        # tugas tidak diblokir/di-skip. Tambah key
-                        # di Setting lalu tugas ini dilanjut.
-                        self.store.save()
-                        self._set_status(
-                            nama, "key habis",
-                            hasil.get("info") or "key Kernel habis",
-                            target)
-                        return False
-                    if hasil.get("uncertain"):
-                        # Klik mungkin terjadi: tugas diblokir 7 hari
-                        # (tidak diklik ulang), pending DIBERSIHKAN,
-                        # cap dicatat, akun lanjut tugas lain.
-                        self._catat_cap(a, tugas["action"])
-                        block_task(a, tid, BLOCK_UNCERTAIN_DETIK)
-                        a["pending"] = None
-                        self.store.save()
-                        self._set_status(
-                            nama, "macet",
-                            (hasil.get("info") or "klik uncertain")
-                            + " — tugas diblokir, lanjut tugas lain")
-                        self.store.log(
-                            f"[{nama}] klik uncertain tugas {tid}: "
-                            f"{hasil.get('info')}; pending dibersihkan, "
-                            "tugas diblokir 7 hari, lanjut tugas lain.",
-                            "error", nama)
-                        return True
-                    a["pending"] = None
-                    if hasil["status"] != "ok":
-                        info = redact_secret(hasil.get("info") or "")
-                        if hasil.get("clicked"):
-                            self._catat_cap(a, tugas["action"])
-                        elif hasil["status"] == "proxy_failed":
-                            # Proxy gagal sebelum klik: tugas TIDAK
-                            # diblokir (akun lain boleh ambil),
-                            # akun ini yang dijeda di _parkir.
-                            if self.store.settings.get("proxy_on"):
-                                a["proxy_cek_ok"] = False
-                                a["proxy_cek_time"] = int(time.time())
-                                a["proxy_cek_error"] = info[:200]
-                        else:
-                            # Gagal sebelum klik: tidak kena cap/jeda,
-                            # target ini diblokir, langsung tugas lain.
-                            block_task(a, tid, BLOCK_GAGAL_DETIK)
-                            if hasil["status"] in (
-                                    "macet", "private", "not_found"):
-                                # Skip+blacklist tugas untuk SEMUA
-                                # akun (dedupe), bukan cuma akun ini.
-                                with self.lock:
-                                    self.full_until[str(tid)] = (
-                                        time.time()
-                                        + BLOCK_GAGAL_DETIK)
-                        if hasil["status"] == "macet" and \
-                                not hasil.get("clicked"):
-                            a["macet_count"] = int(
-                                a.get("macet_count") or 0) + 1
-                            a["debug_terakhir"] = info[:300]
-                            if a["macet_count"] >= MACET_BATAS:
-                                a["macet_count"] = 0
-                                a["rest_until"] = max(
-                                    a.get("rest_until") or 0,
-                                    time.time() + MACET_JEDA_DETIK)
-                                a["rest_info"] = (
-                                    f"MACET {MACET_BATAS}x beruntun, "
-                                    f"jeda {MACET_JEDA_DETIK // 60} menit")
-                        self._parkir(a, hasil["status"], info)
-                        label = {"login": "LOGOUT",
-                                 "blank": "IG BLANK",
-                                 "private": "TARGET PRIVATE",
-                                 "not_found": "TARGET TIDAK DITEMUKAN",
-                                 "proxy_failed": (
-                                     "PROXY GAGAL" if self.store.settings.get("proxy_on")
-                                     else "KONEKSI IG GAGAL"),
-                                 "timeout": "TIMEOUT SEBELUM KLIK",
-                                 "macet": "MACET"}.get(
-                                     hasil["status"],
-                                     hasil["status"].upper())
-                        if hasil["status"] == "suspend":
-                            # Sudah tab Suspend + STOP total di _parkir;
-                            # jangan timpa status SUSPEND.
-                            self._set_status(nama, "SUSPEND", info, target)
-                        elif hasil["status"] == "login":
-                            # Sudah tab STOP/LOGOUT + STOP total di
-                            # _parkir; jangan timpa status LOGOUT.
-                            self._set_status(nama, "LOGOUT", info, target)
-                        else:
-                            self._set_status(nama, label.lower(), info, target)
-                        self.store.log(
-                            f"[{nama}] {tugas['action']} {target} "
-                            f"GAGAL — {label}: {info} "
-                            f"(percobaan {hasil.get('attempts', 1)}, "
-                            f"klik={'ya' if hasil.get('clicked') else 'belum'})",
-                            "error", nama)
-                        self.store.save()
-                        return True
-                    self._catat_cap(a, tugas["action"])
-                    a["macet_count"] = 0
-                    a["feedback_until"] = a["feedback_count"] = 0
-                    a["feedback_info"] = ""
-                    hari = hari_key(time.time(), self.store.settings.get(
-                        "offset_timezone_jam", 7))
-                    if a.get("earn_date") != hari:
-                        a["earn_date"], a["earn_today"] = hari, 0.0
-                        a["reward_today"] = 0.0
-                    try:
-                        reward = float(row.get("reward") or 0)
-                    except (TypeError, ValueError):
-                        reward = 0.0
-                    a["reward_today"] = round(
-                        float(a.get("reward_today") or 0) + reward, 6)
-                    a.setdefault("history_aksi", []).append(
-                        {"t": time.time(), "action": tugas["action"],
-                         "target": target, "reward": reward})
-                    a["history_aksi"] = [
-                        x for x in a["history_aksi"]
-                        if time.time() - x.get("t", 0) < 86400]
-                    if tugas["action"] == "follow" and target:
-                        if target not in [f.get("target") for f in
-                                          a.get("followed") or []]:
-                            a.setdefault("followed", []).append(
-                                {"target": target, "time": time.time()})
-                    prune_queue(a)
-                    if tid not in a.setdefault("queue", []):
-                        a["queue"].append(tid)
-                    a.setdefault("queue_ts", {})[str(tid)] = time.time()
-                    a["queue"] = a["queue"][-100:]
-                    a["queue_ts"] = {
-                        str(t): a["queue_ts"][str(t)]
-                        for t in a["queue"]
-                        if str(t) in a["queue_ts"]}
-                    block_task(a, tid, BLOCK_UNCERTAIN_DETIK)
-                    self.store.save()
-                    self._api_check(a, tid, r, stop)
-                    self.store.log(
-                        f"[{nama}] {tugas['action']} {target} OK — "
-                        f"{redact_secret(hasil.get('info') or 'klik berhasil')} "
-                        f"(percobaan {hasil.get('attempts', 1)}).",
-                        "sukses", nama)
-                    try:
-                        self.pr.fetch_wallet(a)
-                        self.store.save()
-                        self.maybe_auto_wd(a)
-                    except Exception:
-                        pass
-                    return True
-                except Exception as e:
-                    if claimed:
-                        # Pending tidak boleh nyangkut: bersihkan +
-                        # blokir tugas ini, akun lanjut tugas lain.
-                        clear_pending_lama(a)
-                        block_task(a, tid, BLOCK_GAGAL_DETIK)
-                        self.store.save()
-                    self._set_status(nama, "macet",
-                                     f"{type(e).__name__}: {e}")
-                    self.store.log(f"[{nama}] error tugas: "
-                                   f"{type(e).__name__}: {e}",
-                                   "error", nama)
-                    return claimed
-                finally:
-                    with self.lock:
-                        self.inflight.pop(tid, None)
-            if penuh and ronde < 2:
-                self.store.save()
-                continue    # fetch lagi tanpa tugas penuh tadi
-            if kuota_tunggu is not None and not penuh:
-                self._set_status(
-                    nama, "kuota",
-                    f"kuota belum cukup, refill ~{kuota_tunggu} "
-                    "detik lagi")
-                return False
-            self._set_status(nama, "nunggu",
-                             "semua tugas penuh, istirahat")
+                    self.inflight.pop(dipilih["kunci"], None)
+        target = hasil.get("pr_target") or dipilih.get("target") or "-"
+        aksi = hasil.get("pr_action") or dipilih.get("action") or "follow"
+        info = redact_secret(hasil.get("info") or "")
+        if hasil.get("status") == "key_habis":
+            self._set_status(nama, "key habis", info, target)
             return False
-        return False
+        if hasil.get("status") == "nunggu":
+            a["pending"] = None
+            self.store.save()
+            self._set_status(nama, "nunggu", info, target)
+            return False
+        if hasil.get("uncertain"):
+            self._catat_cap(a, aksi)
+            if target != "-":
+                block_task(a, "target:" + target.lower(),
+                           BLOCK_UNCERTAIN_DETIK)
+            a["pending"] = None
+            self.store.save()
+            self._set_status(nama, "macet", info, target)
+            self.store.log(f"[{nama}] klik uncertain web {target}: "
+                           f"{info}", "error", nama)
+            return True
+        a["pending"] = None
+        if hasil.get("status") != "ok":
+            if hasil.get("clicked"):
+                self._catat_cap(a, aksi)
+                if target != "-":
+                    block_task(a, "target:" + target.lower(),
+                               BLOCK_UNCERTAIN_DETIK)
+            elif target != "-":
+                block_task(a, "target:" + target.lower(),
+                           BLOCK_GAGAL_DETIK)
+            self._parkir(a, hasil.get("status") or "macet", info)
+            if hasil.get("status") not in ("suspend", "login"):
+                self._set_status(
+                    nama, str(hasil.get("status") or "macet"),
+                    info, target)
+            self.store.log(f"[{nama}] web pr.social {aksi} "
+                           f"{target} GAGAL: {info}", "error", nama)
+            self.store.save()
+            return True
+        # Sukses web: cap, reward, Q, blokir target akun ini.
+        self._catat_cap(a, aksi)
+        a["macet_count"] = 0
+        a["feedback_until"] = a["feedback_count"] = 0
+        a["feedback_info"] = ""
+        hari = hari_key(time.time(), self.store.settings.get(
+            "offset_timezone_jam", 7))
+        if a.get("earn_date") != hari:
+            a["earn_date"], a["earn_today"] = hari, 0.0
+            a["reward_today"] = 0.0
+        reward = float(hasil.get("pr_reward") or 0)
+        a["reward_today"] = round(
+            float(a.get("reward_today") or 0) + reward, 6)
+        a.setdefault("history_aksi", []).append(
+            {"t": time.time(), "action": aksi,
+             "target": target, "reward": reward})
+        a["history_aksi"] = [x for x in a["history_aksi"]
+                             if time.time() - x.get("t", 0) < 86400]
+        if aksi == "follow" and target != "-":
+            if target not in [f.get("target") for f in
+                              a.get("followed") or []]:
+                a.setdefault("followed", []).append(
+                    {"target": target, "time": time.time()})
+        prune_queue(a)
+        kunci_q = "web:" + str(target).lower()
+        if kunci_q not in a.setdefault("queue", []):
+            a["queue"].append(kunci_q)
+        a.setdefault("queue_ts", {})[kunci_q] = time.time()
+        a["queue"] = a["queue"][-100:]
+        block_task(a, "target:" + str(target).lower(),
+                   BLOCK_UNCERTAIN_DETIK)
+        self.store.save()
+        self.store.log(f"[{nama}] {aksi} {target} OK — {info}",
+                       "sukses", nama)
+        try:
+            self.pr.fetch_wallet(a)
+            self.store.save()
+            self.maybe_auto_wd(a)
+        except Exception:
+            pass
+        return True
 
     def _api_check(self, a, tid, start_resp, stop):
         s = self.store.settings
