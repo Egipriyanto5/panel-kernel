@@ -1039,6 +1039,60 @@ def parse_cooldown_wait(r, default=360):
     return max(35, int(default) + 5)
 
 
+def pr_response_error(r):
+    """Teks error respons API pr.social, "" kalau sukses.
+
+    Sukses = objek tanpa field error, ok bukan False, dan status
+    bukan error/failed/rejected/denied. Respons bukan objek =
+    error (jangan klik IG atas respons yang tidak jelas)."""
+    if not isinstance(r, dict):
+        return f"respons bukan objek: {str(r)[:120]}"
+    if r.get("error"):
+        return PrClient._error_text(r["error"])
+    status = str(r.get("status") or "").strip().lower()
+    if r.get("ok") is False or status in (
+            "error", "failed", "failure", "rejected", "denied"):
+        return PrClient._error_text(
+            r.get("code") or r.get("message") or r.get("reason")
+            or status or "tidak ok")
+    return ""
+
+
+def pr_check_status(r):
+    """Klasifikasi respons api-check: ok|ditinjau|tunggu|gagal.
+
+    found/approved/done/ok/completed = sukses. queued/
+    pending_review/pending/review/submitted/wait = terkirim
+    ditinjau (sukses terkirim, bayaran menyusul sesudah review).
+    found=False / not found / status belum jelas = tunggu (cek
+    lagi sampai batas). Error lain = gagal."""
+    if not isinstance(r, dict):
+        return "gagal", f"respons api-check bukan objek: {str(r)[:120]}"
+    status = str(r.get("status") or "").strip().lower()
+    code = str(r.get("code") or "").strip().lower()
+    if r.get("found") or status in (
+            "approved", "done", "ok", "completed", "complete",
+            "success", "succeeded"):
+        return "ok", status or "found"
+    if code == "queued" or status in (
+            "queued", "pending_review", "pending", "review",
+            "in_review", "under_review", "submitted", "waiting") \
+            or r.get("wait_min") or r.get("wait") \
+            or r.get("wait_sec") or r.get("retry_after_sec"):
+        return "ditinjau", status or code or "queued"
+    err = pr_response_error(r)
+    teks = (err + " " + status + " " + code).lower()
+    if r.get("found") is False or "not found" in teks \
+            or "not_found" in teks or "belum" in teks \
+            or status in ("checking", "processing"):
+        return "tunggu", err or status or "belum terdeteksi"
+    if err:
+        return "gagal", err
+    if r.get("ok") is True:
+        return "ok", "ok"
+    return "tunggu", status or "belum terdeteksi"
+
+
 # ---------- auto WD (sederhana) ----------
 _WALLET_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
@@ -1803,6 +1857,21 @@ class PrClient:
         if not bersih and gagal:
             raise gagal
         return bersih
+
+    def start_task(self, a, tid):
+        """POST /api/tasks/{id}/start (cookie akun ini)."""
+        return self._post(a, f"/api/tasks/{tid}/start")
+
+    def check_task(self, a, tid):
+        """POST /api/tasks/{id}/api-check (cookie akun ini)."""
+        return self._post(a, f"/api/tasks/{tid}/api-check")
+
+    def cancel_task(self, a, tid):
+        """POST /api/tasks/{id}/cancel; gagal cancel diabaikan."""
+        try:
+            return self._post(a, f"/api/tasks/{tid}/cancel")
+        except Exception:
+            return {}
 
     def fetch_wallet(self, a, paksa=False):
         # Jangan fetch wallet tiap tugas sukses (22 akun = banjir
@@ -3497,154 +3566,376 @@ class Engine:
             self._set_status(nama, "proxy gagal",
                              a.get("rest_info") or "proxy gagal")
             return True
-        # Ambil tugas WEB pr.social di browser Kernel (perintah
-        # Egi 27 Des 15:13): scrape daftar, klik tugas + mulai,
-        # follow/like IG, balik klik selesai/lapor. API
-        # tasks/list/start/report TIDAK dipakai lagi.
+        # pr.social lewat API HTTP cookie (keputusan Egi 28 Des
+        # malam, seperti bot sendiri): GET tasks/list -> pilih
+        # tugas -> POST start -> follow/like IG TETAP browser
+        # Kernel session tetap per akun -> POST api-check.
+        # Jalur WEB pr.social (scrape/klik tombol) tidak dipakai.
+        terlarang = self._terlarang(a)
         terlarang_target = set()
-        for tid in blocked_ids(a):
-            t = str(tid)
+        for tid_bl in blocked_ids(a):
+            t = str(tid_bl)
             if t.startswith("target:"):
                 terlarang_target.add(t[7:])
         for f in a.get("followed") or []:
             if f.get("target"):
                 terlarang_target.add(str(f["target"]).lower())
-        dipilih = {}
-        def klaim(aksi, target):
-            kunci = "web:" + str(target).lower()
-            with self.lock:
-                if kunci in self.inflight:
-                    return False
-                self.inflight[kunci] = nama
-            dipilih.update(action=aksi, target=target, kunci=kunci)
-            a["pending"] = {"task_id": kunci, "action": aksi,
-                            "target": target, "clicked": False,
-                            "uncertain": False, "time": time.time()}
-            self.store.save()
-            self._set_status(nama, aksi, "web pr.social", target)
-            return True
+        self._set_status(nama, "ambil tugas", "API pr.social")
         try:
+            kandidat = self.pr.fetch_tasks(a, terlarang)
+        except Exception as e:
+            info = redact_secret(str(e))[:200]
+            if _RATE.search(info):
+                tunggu = self._catat_start_rate_limit(nama)
+                self._set_status(
+                    nama, "nunggu",
+                    f"API pr.social Too many requests, akun ini "
+                    f"saja istirahat {tunggu} detik (bukan suspend)")
+            else:
+                self._set_status(nama, "nunggu",
+                                 "API pr.social ambil tugas gagal: "
+                                 + info)
+                self.store.log(
+                    f"[{nama}] API pr.social ambil tugas GAGAL: "
+                    f"{info}", "error", nama)
+            self.store.save()
+            return False
+        if stop.is_set():
+            return True
+        dipilih = None
+        start_resp = {}
+        terakhir_error = ""
+        percobaan_start = 0
+        for t in kandidat or []:
+            if percobaan_start >= 5 or stop.is_set():
+                break
+            row = t.get("row") or {}
+            aksi_t = t.get("action")
+            tid_t = row.get("id")
+            if aksi_t not in ("follow", "like") \
+                    or tid_t in (None, "") \
+                    or tid_t in terlarang \
+                    or str(tid_t) in {str(x) for x in terlarang}:
+                continue
+            target_kernel = follow_target(row) \
+                if aksi_t == "follow" else parse_like_target(row)
+            if not target_kernel:
+                continue
+            target_t = target_kernel
+            if aksi_t == "like":
+                m = _LIKE_URL.search(target_kernel)
+                target_t = m.group(1) if m else target_kernel
+            if target_t.lower() in terlarang_target \
+                    or target_kernel.lower() in terlarang_target:
+                continue
+            # Anti-rebutan: reservasi id tugas sebelum start,
+            # akun lain tidak mengambil tugas yang sama.
+            with self.lock:
+                if tid_t in self.inflight \
+                        or str(tid_t) in self.inflight:
+                    continue
+                self.inflight[tid_t] = nama
+            try:
+                reward_t = float(row.get("reward") or 0)
+            except (TypeError, ValueError):
+                reward_t = 0.0
+            dipilih = {"id": tid_t, "action": aksi_t,
+                       "target": target_t,
+                       "target_kernel": target_kernel,
+                       "reward": reward_t}
+            a["pending"] = {"task_id": tid_t, "action": aksi_t,
+                            "target": target_t, "clicked": False,
+                            "uncertain": False,
+                            "time": time.time()}
+            self.store.save()
+            self._set_status(nama, aksi_t, "API pr.social start",
+                             target_t)
+            percobaan_start += 1
+            try:
+                resp = self.pr.start_task(a, tid_t)
+            except Exception as e:
+                resp = {"error": str(e)}
+            error_start = pr_response_error(resp)
+            if not error_start:
+                start_resp = resp if isinstance(resp, dict) else {}
+                self._catat_start_sukses(nama)
+                break
+            # Start gagal: IG TIDAK diklik.
+            terakhir_error = redact_secret(error_start)[:200]
+            with self.lock:
+                self.inflight.pop(tid_t, None)
+            a["pending"] = None
+            dipilih = None
+            teks_err = terakhir_error.lower()
+            if _RATE.search(teks_err):
+                tunggu = self._catat_start_rate_limit(nama)
+                self._set_status(
+                    nama, "nunggu",
+                    f"API pr.social start Too many requests, akun "
+                    f"ini saja istirahat {tunggu} detik "
+                    f"(bukan suspend)", target_t)
+                self.store.save()
+                return False
+            if "cooldown" in teks_err or "please wait" in teks_err:
+                tunggu = parse_cooldown_wait(
+                    resp if isinstance(resp, dict) else {})
+                a["rest_until"] = time.time() + tunggu
+                a["rest_info"] = ("pr.social cooldown start, "
+                                  f"jeda {tunggu} detik")
+                self._set_status(nama, "istirahat",
+                                 a["rest_info"], target_t,
+                                 wake_at=a["rest_until"])
+                self.store.log(
+                    f"[{nama}] API pr.social start cooldown "
+                    f"{target_t}: {terakhir_error}, jeda "
+                    f"{tunggu} detik, IG tidak diklik.",
+                    "error", nama)
+                self.store.save()
+                return True
+            if any(k in teks_err for k in (
+                    "slots_taken", "slot", "full", "in_progress",
+                    "already_started", "already claimed",
+                    "already_claimed")):
+                block_task(a, tid_t, BLOCK_PENUH_DETIK)
+            elif any(k in teks_err for k in (
+                    "gone", "not_found", "not found", "deleted",
+                    "expired")):
+                self.gone_until[str(tid_t)] = \
+                    time.time() + BLOCK_GONE_DETIK
+                block_task(a, tid_t, BLOCK_GONE_DETIK)
+            else:
+                self._catat_start_error(nama, terakhir_error)
+                block_task(a, tid_t, BLOCK_GAGAL_DETIK)
+            self.store.log(
+                f"[{nama}] API pr.social start {aksi_t} "
+                f"{target_t} GAGAL: {terakhir_error}; "
+                f"IG tidak diklik.", "error", nama)
+            self.store.save()
+            # Coba kandidat berikutnya (maks 5 start per putaran).
+        if dipilih is None:
+            if stop.is_set():
+                return True
+            info_fetch = self.pr.last_fetch_info or {}
+            info = terakhir_error or (
+                "API pr.social: 0 tugas bisa diambil "
+                f"(cek {info_fetch.get('halaman', 0)} halaman, "
+                f"{info_fetch.get('baris', 0)} baris, "
+                f"{info_fetch.get('terlarang', 0)} terlarang)")
+            self._set_status(nama, "nunggu", info)
+            return False
+        tid = dipilih["id"]
+        aksi = dipilih["action"]
+        target = dipilih["target"]
+        try:
+            if stop.is_set():
+                self.pr.cancel_task(a, tid)
+                a["pending"] = None
+                self.store.save()
+                return True
+            # Follow/like IG lewat Kernel session tetap akun ini.
             hasil, _key = self._kernel_rotate(
                 nama, a,
-                lambda k: kernel_browser.do_pr_task_web(
-                    k, a, self.store.settings,
-                    _deps=dict(self._deps_kernel(nama),
-                               klaim=klaim,
-                               terlarang=terlarang_target,
-                               jenis=self.store.settings.get(
-                                   "jenis_tugas") or "semua")),
+                lambda k: kernel_browser.do_action(
+                    k, a, self.store.settings, aksi,
+                    dipilih["target_kernel"],
+                    _deps=self._deps_kernel(nama)),
                 stop)
-        finally:
-            if dipilih.get("kunci"):
-                with self.lock:
-                    self.inflight.pop(dipilih["kunci"], None)
-        target = hasil.get("pr_target") or dipilih.get("target") or "-"
-        aksi = hasil.get("pr_action") or dipilih.get("action") or "follow"
-        info = redact_secret(hasil.get("info") or "")
-        if hasil.get("status") == "key_habis":
-            self._set_status(nama, "key habis", info, target)
-            return False
-        if hasil.get("status") == "nunggu":
-            a["pending"] = None
-            self.store.save()
-            self._set_status(nama, "nunggu", info, target)
-            return False
-        if hasil.get("uncertain"):
-            self._catat_cap(a, aksi)
-            if target != "-":
+            info = redact_secret(hasil.get("info") or "")
+            if hasil.get("status") == "key_habis":
+                # Start sudah ter-claim tapi IG belum diklik:
+                # batalkan tugasnya, jangan skip diam-diam.
+                self.pr.cancel_task(a, tid)
+                a["pending"] = None
+                self.store.save()
+                self._set_status(nama, "key habis", info, target)
+                return False
+            if hasil.get("uncertain"):
+                self._catat_cap(a, aksi)
+                block_task(a, tid, BLOCK_UNCERTAIN_DETIK)
                 block_task(a, "target:" + target.lower(),
                            BLOCK_UNCERTAIN_DETIK)
-            a["pending"] = None
-            self.store.save()
-            self._set_status(nama, "macet", info, target)
-            self.store.log(f"[{nama}] klik uncertain web {target}: "
-                           f"{info}", "error", nama)
-            return True
-        a["pending"] = None
-        if hasil.get("status") != "ok":
-            if hasil.get("clicked"):
-                self._catat_cap(a, aksi)
-                if target != "-":
+                a["pending"] = None
+                self.store.save()
+                self._set_status(nama, "macet", info, target)
+                self.store.log(
+                    f"[{nama}] klik uncertain {target}: {info}",
+                    "error", nama)
+                return True
+            if hasil.get("status") != "ok":
+                if hasil.get("clicked"):
+                    self._catat_cap(a, aksi)
+                    block_task(a, tid, BLOCK_UNCERTAIN_DETIK)
                     block_task(a, "target:" + target.lower(),
                                BLOCK_UNCERTAIN_DETIK)
-            elif target != "-":
+                else:
+                    # IG belum diklik: batalkan claim API supaya
+                    # tugas tidak menggantung di akun ini.
+                    self.pr.cancel_task(a, tid)
+                    block_task(a, tid, BLOCK_GAGAL_DETIK)
+                    block_task(a, "target:" + target.lower(),
+                               BLOCK_GAGAL_DETIK)
+                a["pending"] = None
+                self._parkir(a, hasil.get("status") or "macet", info)
+                if hasil.get("status") not in ("suspend", "login"):
+                    self._set_status(
+                        nama, str(hasil.get("status") or "macet"),
+                        info, target)
+                self.store.log(
+                    f"[{nama}] API pr.social {aksi} {target} "
+                    f"GAGAL di IG: {info}", "error", nama)
+                self.store.save()
+                return True
+            # IG berhasil diklik: lapor lewat api-check.
+            cek_status, cek_info = self._api_check(
+                a, tid, start_resp, stop)
+            if cek_status not in ("ok", "ditinjau"):
+                self._catat_cap(a, aksi)
+                block_task(a, tid, BLOCK_UNCERTAIN_DETIK)
                 block_task(a, "target:" + target.lower(),
-                           BLOCK_GAGAL_DETIK)
-            self._parkir(a, hasil.get("status") or "macet", info)
-            if hasil.get("status") not in ("suspend", "login"):
-                self._set_status(
-                    nama, str(hasil.get("status") or "macet"),
-                    info, target)
-            self.store.log(f"[{nama}] web pr.social {aksi} "
-                           f"{target} GAGAL: {info}", "error", nama)
+                           BLOCK_UNCERTAIN_DETIK)
+                a["pending"] = None
+                if cek_status == "rate_limit":
+                    tunggu = self._catat_start_rate_limit(nama)
+                    info_cek = (f"api-check Too many requests, "
+                                f"akun ini saja istirahat "
+                                f"{tunggu} detik (bukan suspend)")
+                    self._set_status(nama, "nunggu", info_cek,
+                                     target)
+                else:
+                    info_cek = f"api-check {cek_status}: {cek_info}"
+                    self._parkir(a, "macet", info_cek)
+                    self._set_status(nama, "macet", info_cek, target)
+                self.store.log(
+                    f"[{nama}] API pr.social {aksi} {target} "
+                    f"klik IG berhasil tapi {info_cek}; "
+                    f"tidak klaim sukses.", "error", nama)
+                self.store.save()
+                return True
+            # Sukses: cap, reward, Q, blokir tugas+target akun ini.
+            self._catat_cap(a, aksi)
+            a["macet_count"] = 0
+            a["feedback_until"] = a["feedback_count"] = 0
+            a["feedback_info"] = ""
+            hari = hari_key(time.time(), self.store.settings.get(
+                "offset_timezone_jam", 7))
+            if a.get("earn_date") != hari:
+                a["earn_date"], a["earn_today"] = hari, 0.0
+                a["reward_today"] = 0.0
+            reward = float(dipilih.get("reward") or 0)
+            a["reward_today"] = round(
+                float(a.get("reward_today") or 0) + reward, 6)
+            a.setdefault("history_aksi", []).append(
+                {"t": time.time(), "action": aksi,
+                 "target": target, "reward": reward})
+            a["history_aksi"] = [x for x in a["history_aksi"]
+                                 if time.time() - x.get("t", 0)
+                                 < 86400]
+            if aksi == "follow":
+                if target not in [f.get("target") for f in
+                                  a.get("followed") or []]:
+                    a.setdefault("followed", []).append(
+                        {"target": target, "time": time.time()})
+            prune_queue(a)
+            if tid not in a.setdefault("queue", []):
+                a["queue"].append(tid)
+            a.setdefault("queue_ts", {})[str(tid)] = time.time()
+            a["queue"] = a["queue"][-100:]
+            block_task(a, tid, BLOCK_UNCERTAIN_DETIK)
+            block_task(a, "target:" + target.lower(),
+                       BLOCK_UNCERTAIN_DETIK)
+            a["pending"] = None
             self.store.save()
+            label_cek = ("terkirim ditinjau"
+                         if cek_status == "ditinjau" else "sukses")
+            self.store.log(
+                f"[{nama}] {aksi} {target} OK — API pr.social "
+                f"start, klik IG Kernel, api-check {label_cek} "
+                f"({cek_info}); {info}", "sukses", nama)
+            try:
+                self.pr.fetch_wallet(a)
+                self.store.save()
+                self.maybe_auto_wd(a)
+            except Exception:
+                pass
             return True
-        # Sukses web: cap, reward, Q, blokir target akun ini.
-        self._catat_cap(a, aksi)
-        a["macet_count"] = 0
-        a["feedback_until"] = a["feedback_count"] = 0
-        a["feedback_info"] = ""
-        hari = hari_key(time.time(), self.store.settings.get(
-            "offset_timezone_jam", 7))
-        if a.get("earn_date") != hari:
-            a["earn_date"], a["earn_today"] = hari, 0.0
-            a["reward_today"] = 0.0
-        reward = float(hasil.get("pr_reward") or 0)
-        a["reward_today"] = round(
-            float(a.get("reward_today") or 0) + reward, 6)
-        a.setdefault("history_aksi", []).append(
-            {"t": time.time(), "action": aksi,
-             "target": target, "reward": reward})
-        a["history_aksi"] = [x for x in a["history_aksi"]
-                             if time.time() - x.get("t", 0) < 86400]
-        if aksi == "follow" and target != "-":
-            if target not in [f.get("target") for f in
-                              a.get("followed") or []]:
-                a.setdefault("followed", []).append(
-                    {"target": target, "time": time.time()})
-        prune_queue(a)
-        kunci_q = "web:" + str(target).lower()
-        if kunci_q not in a.setdefault("queue", []):
-            a["queue"].append(kunci_q)
-        a.setdefault("queue_ts", {})[kunci_q] = time.time()
-        a["queue"] = a["queue"][-100:]
-        block_task(a, "target:" + str(target).lower(),
-                   BLOCK_UNCERTAIN_DETIK)
-        self.store.save()
-        self.store.log(f"[{nama}] {aksi} {target} OK — {info}",
-                       "sukses", nama)
-        try:
-            self.pr.fetch_wallet(a)
-            self.store.save()
-            self.maybe_auto_wd(a)
-        except Exception:
-            pass
-        return True
+        finally:
+            with self.lock:
+                self.inflight.pop(tid, None)
 
     def _api_check(self, a, tid, start_resp, stop):
+        """POST api-check sesudah klik IG.
+
+        Return (status, info): ok = found/approved/done,
+        ditinjau = queued/pending_review/wait (terkirim,
+        sukses terkirim), rate_limit = 429 akun ini saja,
+        gagal = error/batas cek habis, stop = dihentikan.
+        Jeda lapor + submit_after_sec server dihormati, batas
+        cek dari Setting (dibatasi attempts_max server)."""
         s = self.store.settings
-        jeda_lapor = int(s.get("jeda_lapor_detik") or 0)
-        self._sleep(max(jeda_lapor,
-                        min(30, (start_resp.get("submit_after_sec") or 5) + 2)),
-                    stop)
-        batas = int(s.get("batas_cek_status") or 3)
+        start_resp = start_resp if isinstance(start_resp, dict) \
+            else {}
+        try:
+            jeda_lapor = int(s.get("jeda_lapor_detik") or 0)
+        except (TypeError, ValueError):
+            jeda_lapor = 3
+        submit_after = start_resp.get("submit_after_sec")
+        try:
+            submit_after = float(submit_after) \
+                if submit_after is not None else 5
+        except (TypeError, ValueError):
+            submit_after = 5
+        jeda = max(jeda_lapor,
+                   min(30, submit_after + 2) if submit_after > 0
+                   else 0)
+        if jeda > 0 and not self._sleep(jeda, stop):
+            return "stop", "stop sebelum api-check"
+        try:
+            batas = int(s.get("batas_cek_status") or 3)
+        except (TypeError, ValueError):
+            batas = 3
         maks_server = start_resp.get("attempts_max")
-        if maks_server:
-            batas = min(batas, int(maks_server))
-        for _ in range(max(1, batas)):
+        try:
+            if maks_server:
+                batas = min(batas, int(maks_server))
+        except (TypeError, ValueError):
+            pass
+        terakhir = "belum terdeteksi"
+        for percobaan in range(max(1, batas)):
             if stop.is_set() or not self._pace_submit(a, stop):
-                return
+                return "stop", "stop saat api-check"
             try:
-                c = self.pr._post(a, f"/api/tasks/{tid}/api-check")
-            except Exception:
-                return
-            if c.get("found") or c.get("status") in ("approved", "done", "ok"):
-                return
-            if c.get("code") == "queued" or c.get("wait_min") or \
-                    c.get("status") == "pending_review":
-                return
-            if not self._sleep(min(30, (c.get("wait") or 3) + 2), stop):
-                return
+                c = self.pr.check_task(a, tid)
+            except Exception as e:
+                teks = redact_secret(str(e))[:200]
+                if _RATE.search(teks):
+                    return "rate_limit", teks
+                terakhir = teks
+                if percobaan + 1 < max(1, batas):
+                    if not self._sleep(3, stop):
+                        return "stop", "stop saat api-check"
+                    continue
+                return "gagal", terakhir
+            status, info = pr_check_status(c)
+            if status in ("ok", "ditinjau"):
+                return status, info
+            terakhir = info
+            if status == "gagal":
+                if _RATE.search(info):
+                    return "rate_limit", info
+                return "gagal", info
+            # tunggu: belum terdeteksi, cek lagi sampai batas.
+            if percobaan + 1 < max(1, batas):
+                tunggu = 3
+                if isinstance(c, dict):
+                    try:
+                        tunggu = min(30, float(
+                            c.get("wait") or 3) + 2)
+                    except (TypeError, ValueError):
+                        tunggu = 3
+                if not self._sleep(tunggu, stop):
+                    return "stop", "stop saat api-check"
+        return "gagal", (f"belum terdeteksi sesudah "
+                         f"{max(1, batas)}x cek: {terakhir}")
 
     # ----- status publik (tanpa secret) -----
     def public_status(self):

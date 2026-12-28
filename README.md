@@ -54,6 +54,7 @@ panel) — sekarang ditangani retry + log jelas, bukan macet diam.
 
 ## Aturan main
 
+- pr.social lewat API HTTP cookie: ambil tugas `GET /api/cabinet/tasks/list?sort=reward&p=N&net=instagram`, `POST /api/tasks/{id}/start`, follow/like Instagram tetap browser Kernel session tetap per akun, lalu `POST /api/tasks/{id}/api-check` (cancel bila klik IG gagal sebelum klik). Start gagal = IG tidak diklik. Api-check found/approved/done/ok = sukses; queued/pending_review/wait = terkirim ditinjau (sukses terkirim). Jalur web pr.social (scrape/klik tombol) tidak dipakai.
 - Pacing POST pr.social **4 detik antar start/api-check global**
   (migrasi sekali dari 1 detik; panel lama 11 akun jeda 6 menit
   tidak kena Too many requests, panel baru 22 akun jeda 2 menit

@@ -239,6 +239,56 @@ def buat_engine():
     return e, store
 
 
+def tugas_api(tid=1, target="target_contoh", action="follow",
+              reward=0.0019):
+    return {"row": {"id": tid, "action": action, "target": target,
+                    "reward": reward},
+            "action": action}
+
+
+def pasang_api(e, kandidat=None, hasil_ig=None, start_resp=None,
+               check_resp=None, fetch_counter=None):
+    """Mock jalur API pr.social + aksi IG Kernel (offline).
+
+    fetch_tasks/start/api-check/cancel dicatat di calls["post"]
+    (fetch di calls["fetch"]), klik IG Kernel di calls["ig"].
+    Return (calls, do_action_asli) — pemanggil wajib mengembalikan
+    sb.do_action sesudahnya."""
+    eng.SUBMIT_GAP = 0
+    e.store.settings["jeda_lapor_detik"] = 0
+    calls = {"fetch": [], "post": [], "ig": []}
+    def fetch(a, terlarang):
+        calls["fetch"].append(a.get("nama"))
+        if fetch_counter is not None:
+            fetch_counter["n"] += 1
+        if callable(kandidat):
+            return kandidat(a, terlarang)
+        return list(kandidat or [])
+    def post(a, path, body=None, referer="/tasks"):
+        calls["post"].append(path)
+        if path.endswith("/start"):
+            r = start_resp() if callable(start_resp) else start_resp
+            return dict(r or {"ok": True, "submit_after_sec": 0})
+        if path.endswith("/api-check"):
+            r = check_resp() if callable(check_resp) else check_resp
+            return dict(r or {"ok": True, "found": True})
+        return {"ok": True}
+    e.pr.fetch_tasks = fetch
+    e.pr._post = post
+    e.pr.fetch_wallet = lambda akun: {"balance": 0}
+    asli_action = sb.do_action
+    def fake_action(k, akun, settings, action, target, _deps=None):
+        calls["ig"].append((action, target))
+        h = hasil_ig() if callable(hasil_ig) else hasil_ig
+        if isinstance(h, list):
+            h = h.pop(0)
+        return dict(h or {"status": "ok", "info": "klik IG Kernel",
+                          "clicked": True, "uncertain": False,
+                          "attempts": 1})
+    sb.do_action = fake_action
+    return calls, asli_action
+
+
 def test_parkir():
     e, store = buat_engine()
     a = e.add_account("akun_contoh", '[{"name":"token","value":"t"},'
@@ -590,8 +640,10 @@ def test_batal_macet_dan_reset_setting():
                           proxy_pass="dummy-pass")
     # start akan spawn worker; tahan dengan cap penuh? cukup cek
     # pembatalan terjadi sebelum worker jalan jauh, lalu stop.
+    _calls, _asli_action = pasang_api(e, kandidat=[])
     pesan = e.start("akun_contoh")
     e.stop("akun_contoh")
+    sb.do_action = _asli_action
     cek("tugas macet non-uncertain dibatalkan lokal saat mulai",
         a["pending"] is None and 111 in a["claimed"])
     store.settings["max_jam"] = 99
@@ -855,49 +907,46 @@ def test_pending_penuh_cap_lanjut():
         "diblokir ulang tiap restart",
         a["pending"] is None and a["claimed"] == []
         and 999 in e._terlarang(a) and 888 not in e._terlarang(a))
-    # Jalur WEB: gagal sebelum klik tidak kena cap, pending clear,
-    # target diblokir akun ini; sukses berikutnya jalan; uncertain
-    # cap dicatat + target diblokir.
-    e.pr.fetch_wallet = lambda akun: {"balance": 0}
-    hasil_web = [
+    # Jalur API: gagal IG sebelum klik tidak kena cap, pending
+    # clear, claim dibatalkan, target diblokir akun ini; sukses
+    # berikutnya jalan; uncertain cap dicatat + target diblokir.
+    hasil_ig = [
         {"status": "blank", "info": "blank", "clicked": False,
-         "uncertain": False, "attempts": 1,
-         "pr_action": "follow", "pr_target": "blank",
-         "pr_reward": 0.0019},
-        {"status": "ok", "info": "web ok", "clicked": True,
-         "uncertain": False, "attempts": 1,
-         "pr_action": "follow", "pr_target": "bagus",
-         "pr_reward": 0.0019},
+         "uncertain": False, "attempts": 1},
+        {"status": "ok", "info": "klik IG Kernel", "clicked": True,
+         "uncertain": False, "attempts": 1},
         {"status": "macet", "info": "klik uncertain",
-         "clicked": True, "uncertain": True, "attempts": 1,
-         "pr_action": "follow", "pr_target": "ragu",
-         "pr_reward": 0.0019},
+         "clicked": True, "uncertain": True, "attempts": 1},
     ]
-    asli = sb.do_pr_task_web
-    def fake_web(k, akun, settings, _deps=None):
-        h = hasil_web.pop(0)
-        if _deps and _deps.get("klaim"):
-            _deps["klaim"](h["pr_action"], h["pr_target"])
-        return h
-    sb.do_pr_task_web = fake_web
+    daftar_tugas = [[tugas_api(101, "blank")],
+                    [tugas_api(102, "bagus")],
+                    [tugas_api(103, "ragu")]]
+    calls, asli_action = pasang_api(
+        e, kandidat=lambda a_, t_: daftar_tugas.pop(0),
+        hasil_ig=hasil_ig)
     try:
         stop = threading.Event()
-        cek("web gagal sebelum klik: return True",
+        cek("API gagal IG sebelum klik: return True",
             e._satu_tugas(a, stop) is True)
-        cek("gagal sebelum klik: cap/jeda tidak dicatat, pending clear",
+        cek("gagal sebelum klik: cap/jeda tidak dicatat, pending "
+            "clear, claim API dibatalkan",
             a["history"] == [] and a["last_action"] == 0
             and a["pending"] is None
-            and "target:blank" in eng.blocked_ids(a))
-        cek("tugas web berikutnya jalan sesudah gagal",
+            and "target:blank" in eng.blocked_ids(a)
+            and calls["post"] == ["/api/tasks/101/start",
+                                  "/api/tasks/101/cancel"])
+        cek("tugas API berikutnya jalan sesudah gagal",
             e._satu_tugas(a, stop) is True
             and len(a["history"]) == 1 and a["pending"] is None
-            and "target:bagus" in eng.blocked_ids(a))
+            and "target:bagus" in eng.blocked_ids(a)
+            and calls["post"][-2:] == ["/api/tasks/102/start",
+                                       "/api/tasks/102/api-check"])
         cek("klik uncertain: pending clear, cap dicatat, diblokir",
             e._satu_tugas(a, stop) is True and a["pending"] is None
             and len(a["history"]) == 2
             and "target:ragu" in eng.blocked_ids(a))
     finally:
-        sb.do_pr_task_web = asli
+        sb.do_action = asli_action
 
 
 def test_log_profile_backoff_gone_bukti():
@@ -929,17 +978,15 @@ def test_log_profile_backoff_gone_bukti():
     a = e.add_account("akun_log", '[{"name":"token","value":"t"},'
                       '{"name":"kd","value":"k"}]', "123%3Adummy")
     store.settings.update(kernel_api_keys=["k"], proxy_on=False)
-    asli_web = sb.do_pr_task_web
-    sb.do_pr_task_web = lambda k, akun, settings, _deps=None: {
-        "status": "nunggu", "info": "web: 0 tugas bisa diambil",
-        "clicked": False, "uncertain": False, "attempts": 1}
+    _calls, asli_action = pasang_api(e, kandidat=[])
     try:
-        cek("web nunggu: tidak ada tugas, return False, tidak parkir",
+        cek("API nunggu: tidak ada tugas, return False, tidak parkir",
             e._satu_tugas(a, threading.Event()) is False
             and not a.get("suspend_parked")
-            and "nunggu" in e.status["akun_log"]["status"])
+            and "nunggu" in e.status["akun_log"]["status"]
+            and "0 tugas" in e.status["akun_log"]["info"])
     finally:
-        sb.do_pr_task_web = asli_web
+        sb.do_action = asli_action
     e.stop_all()
 
 
@@ -1049,10 +1096,8 @@ def test_fix_egi_proxy_dan_pacing():
     a2["account_id"] = 1
     fetch = {"n": 0}
     store2.settings.update(kernel_api_keys=["k"], proxy_on=False)
-    asli_web2 = sb.do_pr_task_web
-    sb.do_pr_task_web = lambda k, akun, settings, _deps=None: (
-        fetch.__setitem__("n", fetch["n"] + 1) or
-        {"status": "nunggu", "info": "web kosong", "clicked": False})
+    _calls, asli_action2 = pasang_api(
+        e2, kandidat=[], fetch_counter=fetch)
     e2.semaphore.acquire()
     th = threading.Thread(target=e2._satu_tugas,
                           args=(a2, threading.Event()), daemon=True)
@@ -1062,7 +1107,7 @@ def test_fix_egi_proxy_dan_pacing():
     e2.semaphore.release()
     th.join(5)
     cek("fetch jalan sesudah slot bebas", fetch["n"] == 1)
-    sb.do_pr_task_web = asli_web2
+    sb.do_action = asli_action2
     # backoff 429 PER AKUN (Egi 27 Des): yang kena cuma akun itu
     # istirahat, akun lain jalan terus, bukan jeda global
     tunggu_a = e._catat_start_rate_limit("a")
@@ -1202,10 +1247,8 @@ def test_fix_egi_proxy_dan_pacing():
         and all("dummy-pass" not in ev["text"]
                 for ev in store3.events))
     fetch3 = {"n": 0}
-    asli_w = sb.do_pr_task_web
-    sb.do_pr_task_web = lambda k, akun, settings, _deps=None: (
-        fetch3.__setitem__("n", fetch3["n"] + 1) or
-        {"status": "nunggu", "info": "web kosong", "clicked": False})
+    _calls, asli_w = pasang_api(e3, kandidat=[],
+                                fetch_counter=fetch3)
     eng.requests.get = get_gagal
     try:
         a3["proxy_cek_time"] = 0
@@ -1213,7 +1256,7 @@ def test_fix_egi_proxy_dan_pacing():
     finally:
         eng.requests.get = asli_get
     cek("proxy gagal: tugas tidak di-claim/fetch", fetch3["n"] == 0)
-    sb.do_pr_task_web = asli_w
+    sb.do_action = asli_w
     class RespIP:
         status_code = 200
         def raise_for_status(self): pass
@@ -1358,12 +1401,8 @@ def test_stagger_countdown_wake():
     # Worker stagger 2 detik: wake_at terisi, lalu bangun & ambil tugas
     ambil = {"n": 0}
     store.settings.update(kernel_api_keys=["k"], proxy_on=False)
-    asli_web3 = sb.do_pr_task_web
-    def web_kosong(k, akun, settings, _deps=None):
-        ambil["n"] += 1
-        return {"status": "nunggu", "info": "web kosong",
-                "clicked": False}
-    sb.do_pr_task_web = web_kosong
+    _calls, asli_action3 = pasang_api(e, kandidat=[],
+                                      fetch_counter=ambil)
     store.settings["jeda_cek_kosong_detik"] = 60
     t0 = time.time()
     e.start("akun_stagger", delay=2)
@@ -1382,7 +1421,7 @@ def test_stagger_countdown_wake():
     cek("status stagger basi dibersihkan sesudah bangun",
         st["status"] != "stagger")
     e.stop("akun_stagger")
-    sb.do_pr_task_web = asli_web3
+    sb.do_action = asli_action3
     # GET daftar tugas bebas antre pacing, POST tetap kena gap
     e2, store2 = buat_engine()
     store2.settings["pacing_global_detik"] = 5
@@ -1553,10 +1592,8 @@ def test_sisa_istirahat_proxy_lama_bangun():
              rest_info="proxy gagal sesudah retry ganti IP, jeda 20 menit")
     ambil = {"n": 0}
     store.settings["kernel_api_keys"] = ["k"]
-    asli_w = sb.do_pr_task_web
-    sb.do_pr_task_web = lambda k, akun, settings, _deps=None: (
-        ambil.__setitem__("n", ambil["n"] + 1) or
-        {"status": "nunggu", "info": "web kosong", "clicked": False})
+    _calls, asli_w = pasang_api(e, kandidat=[],
+                                fetch_counter=ambil)
     store.settings["jeda_cek_kosong_detik"] = 60
     e.start("akun_bangun")
     time.sleep(0.4)
@@ -1585,9 +1622,7 @@ def test_sisa_istirahat_proxy_lama_bangun():
               rest_info="proxy wajib NYALA (Setting > Proxy rotate)")
     ambil2 = {"n": 0}
     store2.settings["kernel_api_keys"] = ["k"]
-    sb.do_pr_task_web = lambda k, akun, settings, _deps=None: (
-        ambil2.__setitem__("n", ambil2["n"] + 1) or
-        {"status": "nunggu", "info": "web kosong", "clicked": False})
+    pasang_api(e2, kandidat=[], fetch_counter=ambil2)
     store2.settings["jeda_cek_kosong_detik"] = 60
     e2.start("akun_start")
     batas = time.time() + 5
@@ -1596,7 +1631,7 @@ def test_sisa_istirahat_proxy_lama_bangun():
     cek("start proxy mati: sisa proxy wajib lama clear, langsung jalan",
         ambil2["n"] >= 1 and a2["rest_until"] == 0)
     e2.stop("akun_start")
-    sb.do_pr_task_web = asli_w
+    sb.do_action = asli_w
     dash = (pathlib.Path(__file__).parent / "dashboard.py").read_text()
     cek("dashboard simpan proxy mati ikut clear sisa proxy",
         "bersihkan_sisa_proxy_semua" in dash)
@@ -1688,20 +1723,17 @@ def test_session_reuse_idle_dan_suspend_stop_total():
     a["account_id"] = 1
     ambil = {"n": 0}
     store.settings["kernel_api_keys"] = ["k"]
-    asli = sb.do_pr_task_web
-    def web_suspend(k, akun, settings, _deps=None):
+    def ig_suspend():
         ambil["n"] += 1
-        if _deps and _deps.get("klaim"):
-            _deps["klaim"]("follow", "target_suspend")
         return {"status": "suspend",
                 "info": "challenge_required dummy",
                 "clicked": False, "attempts": 1,
                 "sessions_created": 1, "session_alive": False,
                 "profile_id": "prof-dummy",
-                "session_id": "sess-suspend",
-                "pr_action": "follow",
-                "pr_target": "target_suspend"}
-    sb.do_pr_task_web = web_suspend
+                "session_id": "sess-suspend"}
+    _calls, asli_action = pasang_api(
+        e, kandidat=[tugas_api(777, "target_suspend")],
+        hasil_ig=ig_suspend)
     try:
         e.start("akun_suspend")
         batas = time.time() + 5
@@ -1709,7 +1741,7 @@ def test_session_reuse_idle_dan_suspend_stop_total():
             time.sleep(0.05)
         time.sleep(0.3)
     finally:
-        sb.do_pr_task_web = asli
+        sb.do_action = asli_action
     st = e.public_status()
     kartu = [x for x in st["accounts"] if x["nama"] == "akun_suspend"][0]
     cek("SUSPEND langsung tab Suspend + STOP total, tidak jalan lagi",
@@ -2092,10 +2124,7 @@ def test_stuck_cek_tugas_blokir_akun_lain():
     # Cek tugas kosong: slot key tidak ditahan, alasan tampil.
     a["account_id"] = 1
     store.settings.update(kernel_api_keys=["k"], proxy_on=False)
-    asli_w = sb.do_pr_task_web
-    sb.do_pr_task_web = lambda k, akun, settings, _deps=None: {
-        "status": "nunggu", "info": "web: 0 tugas bisa diambil",
-        "clicked": False}
+    _calls, asli_w = pasang_api(e, kandidat=[])
     stop = threading.Event()
     try:
         cek("tugas kosong return False, ikatan key tetap terpegang",
@@ -2103,7 +2132,7 @@ def test_stuck_cek_tugas_blokir_akun_lain():
             and "akun_lama" in e._key_reservasi
             and "0 tugas" in e.status["akun_lama"]["info"])
     finally:
-        sb.do_pr_task_web = asli_w
+        sb.do_action = asli_w
     e.stop_all()
 
 
@@ -2523,21 +2552,36 @@ def test_fetch_tugas_capture_semua_halaman():
         hitung["n"] == 10 and len(hasil2) == 10
         and pr2.last_fetch_info["pages"] == 99)
 
-def test_web_pr_dan_anti_rebutan():
-    # Parser DOM fixture screenshot Egi 27 Des 15:12.
-    rows = sb.parse_pr_task_rows([
-        "Ikuti di Instagram @sanjayysharma.bjp \u00b7 1,300 tersisa $0.0019",
-        "Ikuti di Instagram @d_stoudamire \u00b7 4,976 tersisa $0.0019",
-        "Sukai di Instagram @foto.bagus \u00b7 30 tersisa $0.0024",
-        "Komentar di Instagram @skipme \u00b7 10 tersisa $0.0099",
-        "Ikuti di TikTok @bukanig \u00b7 10 tersisa $0.0099",
-    ])
-    cek("parser DOM web: follow/like IG, target/reward/left",
-        [(r["action"], r["target"]) for r in rows] ==
-        [("like", "foto.bagus"), ("follow", "sanjayysharma.bjp"),
-         ("follow", "d_stoudamire")]
-        and rows[1]["left"] == 1300
-        and abs(rows[1]["reward"] - 0.0019) < 1e-9)
+def test_api_pr_dan_anti_rebutan():
+    # Klasifikasi respons API pr.social (bot sendiri): start
+    # error ditolak, api-check found/approved/done/ok sukses,
+    # queued/pending_review/wait terkirim ditinjau.
+    cek("respons start error dikenali, sukses kosong",
+        eng.pr_response_error({"ok": True}) == ""
+        and eng.pr_response_error({"error": "slots_taken"})
+        == "slots_taken"
+        and eng.pr_response_error({"ok": False, "code": "x"}) == "x"
+        and eng.pr_response_error("bukan objek") != "")
+    cek("api-check found/approved/done/ok = sukses",
+        all(eng.pr_check_status(r)[0] == "ok" for r in (
+            {"found": True}, {"status": "approved"},
+            {"status": "done"}, {"status": "ok"})))
+    cek("api-check queued/pending_review/wait = ditinjau",
+        all(eng.pr_check_status(r)[0] == "ditinjau" for r in (
+            {"code": "queued"}, {"status": "pending_review"},
+            {"status": "queued"}, {"wait": 30},
+            {"wait_min": 5})))
+    cek("api-check belum terdeteksi = tunggu, error = gagal",
+        eng.pr_check_status({"found": False})[0] == "tunggu"
+        and eng.pr_check_status({"error": "task closed"})[0]
+        == "gagal")
+    # Jalur web pr.social sudah dihapus, engine tidak memanggilnya.
+    sumber_engine = pathlib.Path(eng.__file__).read_text()
+    cek("jalur web pr.social tidak dipakai lagi",
+        not hasattr(sb, "do_pr_task_web")
+        and not hasattr(sb, "_pr_web_pakai")
+        and "do_pr_task_web" not in sumber_engine
+        and "_pr_web_pakai" not in sumber_engine)
     # 32 tugas riwayat akun LAIN tidak memblokir akun ini;
     # inflight akun lain tetap tidak direbut; full global lama
     # tidak memblokir; pending akun tidak jalan/basi tidak blokir.
@@ -2563,61 +2607,67 @@ def test_web_pr_dan_anti_rebutan():
     cek("inflight + pending aktif akun lain tetap tidak direbut",
         3000 in larang and 2001 in larang)
     e.stop_all()
-    # Tombol Check muncul sesudah timer: poll di URL detail
-    # tugas (bukan daftar) + scroll sampai ketemu; tidak
-    # ketemu sampai batas = None (tidak klaim sukses).
-    class _Mouse:
-        def __init__(self): self.scroll = 0
-        def wheel(self, x, y): self.scroll += 1
-    class _Page:
-        def __init__(self):
-            self.url = "https://www.instagram.com/target/"
-            self.goto_ke = []
-            self.mouse = _Mouse()
-        def goto(self, url, **kw):
-            self.goto_ke.append(url); self.url = url
-        def wait_for_timeout(self, ms): pass
-        def get_by_text(self, t): raise Exception("tidak ada")
-    asli_klik = sb._klik_teks
-    panggilan = {"n": 0}
-    def klik_nanti(page, daftar, timeout_ms=4000):
-        panggilan["n"] += 1
-        return "Check" if panggilan["n"] >= 4 else None
-    sb._klik_teks = klik_nanti
+    # Alur API penuh: fetch -> start -> follow IG Kernel ->
+    # api-check queued = sukses terkirim ditinjau.
+    e, store = buat_engine()
+    store.settings.update(kernel_api_keys=["k"], proxy_on=False)
+    a = e.add_account("akun_api", '[{"name":"token","value":"t"},'
+                      '{"name":"kd","value":"k"}]', "123%3Adummy")
+    calls, asli_action = pasang_api(
+        e, kandidat=[tugas_api(9001, "bagus")],
+        check_resp={"code": "queued"})
     try:
-        p = _Page()
-        hasil_klik = sb._klik_selesai_pr(
-            p, "target", "https://pr.social/tasks/123")
-        cek("Check telat: poll URL detail + scroll sampai ketemu",
-            hasil_klik == "Check"
-            and p.goto_ke[0] == "https://pr.social/tasks/123"
-            and p.mouse.scroll >= 2)
-        sb._klik_teks = lambda page, daftar, timeout_ms=4000: None
-        p2 = _Page()
-        cek("Check tidak pernah muncul = None, reload+daftar dicoba",
-            sb._klik_selesai_pr(p2, "target",
-                                "https://pr.social/tasks/123",
-                                tunggu_ms=15000) is None
-            and sb.PR_TASKS_URL in p2.goto_ke)
-        # Tombol Indonesia "Periksa follow saya" + status
-        # "Sedang ditinjau" = terkirim (screenshot Egi 28 Des).
-        cek("PR_SELESAI memuat Periksa follow/like saya",
-            "Periksa follow saya" in sb.PR_SELESAI
-            and "Periksa like saya" in sb.PR_SELESAI)
-        asli_teks = sb._page_text
-        sb._page_text = lambda page: "Ikuti di Instagram " \
-            "Sedang ditinjau @prsocial.app"
-        try:
-            p3 = _Page()
-            cek("status Sedang ditinjau = selesai terkirim",
-                sb._klik_selesai_pr(
-                    p3, "prsocial.app",
-                    "https://pr.social/tasks/123") ==
-                "Sedang ditinjau")
-        finally:
-            sb._page_text = asli_teks
+        cek("API follow + api-check queued = sukses ditinjau",
+            e._satu_tugas(a, threading.Event()) is True
+            and calls["fetch"] == ["akun_api"]
+            and calls["post"] == ["/api/tasks/9001/start",
+                                  "/api/tasks/9001/api-check"]
+            and calls["ig"] == [("follow", "bagus")]
+            and a["pending"] is None and a["queue"] == [9001]
+            and len(a["history"]) == 1
+            and any("api-check terkirim ditinjau" in ev["text"]
+                    for ev in store.events))
     finally:
-        sb._klik_teks = asli_klik
+        sb.do_action = asli_action
+    e.stop_all()
+    # Start gagal: IG TIDAK diklik, tidak ada api-check.
+    e, store = buat_engine()
+    store.settings.update(kernel_api_keys=["k"], proxy_on=False)
+    a = e.add_account("akun_api2", '[{"name":"token","value":"t"},'
+                      '{"name":"kd","value":"k"}]', "123%3Adummy")
+    calls, asli_action = pasang_api(
+        e, kandidat=[tugas_api(9002, "penuh")],
+        start_resp={"error": "slots_taken"})
+    try:
+        cek("start API gagal: IG tidak diklik, return False",
+            e._satu_tugas(a, threading.Event()) is False
+            and calls["post"] == ["/api/tasks/9002/start"]
+            and calls["ig"] == []
+            and a["pending"] is None and a["history"] == []
+            and 9002 in eng.blocked_ids(a))
+    finally:
+        sb.do_action = asli_action
+    e.stop_all()
+    # Like lewat Kernel: target URL postingan, api-check
+    # pending_review = sukses terkirim.
+    e, store = buat_engine()
+    store.settings.update(kernel_api_keys=["k"], proxy_on=False)
+    a = e.add_account("akun_api3", '[{"name":"token","value":"t"},'
+                      '{"name":"kd","value":"k"}]', "123%3Adummy")
+    url_like = "https://www.instagram.com/p/ABC123xyz/"
+    calls, asli_action = pasang_api(
+        e, kandidat=[tugas_api(9003, url_like, action="like")],
+        check_resp={"status": "pending_review"})
+    try:
+        cek("API like Kernel + pending_review = sukses terkirim",
+            e._satu_tugas(a, threading.Event()) is True
+            and calls["ig"] == [("like", url_like)]
+            and calls["post"] == ["/api/tasks/9003/start",
+                                  "/api/tasks/9003/api-check"]
+            and a["queue"] == [9003] and a["pending"] is None)
+    finally:
+        sb.do_action = asli_action
+    e.stop_all()
 
 
 def test_ikatan_key_dan_profile_saat_tambah():
@@ -2759,5 +2809,5 @@ if __name__ == "__main__":
     test_tanpa_filter_left_sisa_target_reset_riwayat()
     test_fetch_tugas_kosong_tidak_menular_antar_akun()
     test_fetch_tugas_capture_semua_halaman()
-    test_web_pr_dan_anti_rebutan()
+    test_api_pr_dan_anti_rebutan()
     print(f"\n{LULUS} test lulus, 0 gagal.")
