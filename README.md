@@ -91,8 +91,19 @@ panel) — sekarang ditangani retry + log jelas, bukan macet diam.
   Jalankan Semua), recheck manual saja.
   429 bukan suspend (istirahat 6 jam).
 - Semua tugas follow+like IG valid boleh diambil berapa pun sisa (`left`)-nya (filter left>500 dihapus 27 Des); cari s.d. 25 halaman (cache 45 dtk antar akun) kalau halaman awal habis oleh tugas yang sudah dikerjakan/diblokir. Kartu **Q review** = submitted nunggu review (kedaluwarsa 2 jam), bukan antrean belum dikerjakan.
-- **Auto WD** > $0.10 ke wallet USDT BEP20 terdaftar di pr.social;
-  intent disimpan sebelum POST, status unknown tidak di-submit ulang.
+- **Auto WD** OFF saat instalasi, upgrade dari versi lama, pemulihan dari `.bak`,
+  reset dan impor yang menyertakan pengaturan. Simpan pilihan via Setting →
+  Dompet & Biaya Kernel → Auto WD → SIMPAN SETTING. Konfirmasi untuk ON.
+  Pilihan tersimpan bertahan saat restart normal. Header menunjukkan status
+  tersimpan, bukan draf. OFF tidak membatalkan permintaan yang sudah diproses
+  dan tidak memblokir tombol manual Tarik Saldo.
+- Saat ON, saldo > $0.10 dapat ditarik otomatis ke wallet USDT BEP20 terdaftar
+  meski sistem berhenti. Saldo terbaru wajib valid. Jika hasil WD tidak jelas,
+  periksa riwayat di layanan sebelum tindakan lanjutan. Penurunan saldo tidak
+  membebaskan status unknown secara otomatis.
+- Status panel dimuat tiap 5 detik saat tab terlihat. Ini bukan permintaan saldo
+  langsung ke layanan. Untuk itu gunakan PERBARUI SEMUA SALDO saat Auto WD OFF.
+  Sebelum upgrade, hentikan versi lama dan cadangkan seluruh folder data terpisah.
 - State `data/state.json` tulis atomik (tmp+rename) + backup `.bak`.
 
 ## Cara pasang

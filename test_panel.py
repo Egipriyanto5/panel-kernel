@@ -123,27 +123,41 @@ def test_release_selalu():
         dilepas.append(sid)
         return 0.01
 
-    hasil = sb.do_action(
-        "k", AKUN, dict(SETTING, retry_tugas=2), "follow", "target_contoh",
-        _deps={"create_session": create, "release_session": release,
-               "connect": lambda s: FakeBrowser(),
-               "sleep": lambda s: None})
-    cek("timeout goto TIDAK hapus session tetap (retry session sama)",
-        dilepas == [] and hasil["status"] == "timeout"
-        and hasil["sessions_created"] == 1)
+    # Gunakan akun khusus tes; jangan sentuh pool milik tes lain.
+    akun = dict(AKUN, nama="test_release_selalu_dummy")
+    try:
+        hasil = sb.do_action(
+            "k", dict(akun), dict(SETTING, retry_tugas=2), "follow", "target_contoh",
+            _deps={"create_session": create, "release_session": release,
+                   "connect": lambda s: FakeBrowser(),
+                   "sleep": lambda s: None})
+        cek("timeout goto TIDAK hapus session tetap (retry session sama)",
+            dilepas == [] and hasil["status"] == "timeout"
+            and hasil["sessions_created"] == 1)
+    finally:
+        sb.release_pooled(akun["nama"], paksa=True)
 
     # error create session: tidak ada session, release tidak dipanggil
     dilepas.clear()
+    panggilan = []
 
     def create_gagal(api_key, account, settings):
+        panggilan.append("create")
         raise sb.KernelError("Kernel buat session gagal: dummy")
 
+    def connect_tak_diharapkan(session):
+        panggilan.append("connect")
+        raise AssertionError("create gagal tidak boleh mencapai connect")
+
     hasil = sb.do_action(
-        "k", AKUN, SETTING, "follow", "target_contoh",
+        "k", dict(akun), SETTING, "follow", "target_contoh",
         _deps={"create_session": create_gagal,
+               "connect": connect_tak_diharapkan,
                "release_session": release, "sleep": lambda s: None})
     cek("create gagal: macet jelas, tanpa retry membabi buta",
         hasil["status"] == "macet" and hasil["attempts"] == 1
+        and panggilan == ["create"]
+        and hasil["info"] == "Kernel buat session gagal: dummy"
         and dilepas == [])
 
 
@@ -281,6 +295,77 @@ def test_store_atomik():
     cek("state rusak fallback ke .bak",
         len(store3.accounts) == 1
         and store3.accounts[0]["nama"] == "akun_contoh")
+
+
+def test_saldo_dan_auto_wd():
+    from unittest.mock import Mock, patch
+    import dashboard as dash
+    import json
+    with tempfile.TemporaryDirectory() as tmp:
+        s = eng.Store(tmp)
+        app = eng.Engine(s, wd_loop=False)
+        a = eng.new_account("Demo")
+        s.accounts = [a]
+        a["balance"] = 0.45
+        app.pr._post = Mock(side_effect=AssertionError("POST tak diharapkan"))
+        app.pr._get = Mock(return_value={"ok": True, "withdraw": {
+            "last": {"usdt_bep20": "0x" + "a" * 40}}})
+        cek("Auto WD instal baru OFF", s.settings["wd_auto"] is False)
+        cek("teks dan angka tidak mengaktifkan WD", all(
+            eng.clean_settings({"wd_auto": v})["wd_auto"] is False
+            for v in ["false", "0", "true", 1, None]))
+        with patch.object(dash, "ENGINE", app):
+            app.maybe_auto_wd(a)
+            cek("OFF tidak memanggil wallet", not app.pr._get.called)
+            dash.apply_setting({"wd_auto": True, "wd_confirm": True})
+            cek("ON eksplisit bertahan sesudah restart",
+                eng.Store(tmp).settings["wd_auto"] is True)
+            app.maybe_auto_wd(a)
+            cek("ON tanpa saldo baru tidak memakai saldo lawas",
+                app.pr._get.called and not app.pr._post.called)
+            a.update(wd_intent={"amount": 0.65, "logged": True}, wd_armed=False)
+            app.pr._get.return_value["balance"] = 0.21
+            app.maybe_auto_wd(a)
+            cek("saldo turun bukan konfirmasi WD",
+                a["wd_intent"] and not app.pr._post.called)
+            dash.apply_setting({"wd_auto": False})
+            try:
+                dash.apply_setting({"wd_auto": True})
+            except ValueError:
+                pass
+            cek("tanpa konfirmasi tetap OFF", s.settings["wd_auto"] is False)
+            cek("OFF tersimpan", eng.Store(tmp).settings["wd_auto"] is False)
+            app.import_data(json.dumps({"accounts": [{"nama": "Demo2", "balance": "0.27"}],
+                                        "settings": {"wd_auto": True}}))
+            cek("impor tidak mengaktifkan WD", s.settings["wd_auto"] is False)
+            cek("saldo impor berupa teks dinormalisasi",
+                s.find("Demo2")["balance"] == 0.27 and app.public_status()["stats"]["saldo"] == 0.48)
+            dash.apply_setting({"wd_auto": True, "wd_confirm": True})
+            app.reset_settings()
+            cek("reset mematikan WD", eng.Store(tmp).settings["wd_auto"] is False)
+        s.settings["wd_auto"] = True
+        a.update(wd_intent=None, wd_armed=True, balance=0.35)
+        info = dict(app.pr._get.return_value, balance=0.35)
+        app.pr._get = Mock(side_effect=[info, dict(info, balance=0)])
+        app.pr._post = Mock(return_value={"ok": True})
+        result = app.maybe_auto_wd(a)
+        cek("ON satu POST tiruan, baca ulang tanpa cache hingga nol",
+            result["status"] == "ok" and app.pr._post.call_count == 1
+            and app.pr._get.call_count == 2 and a["balance"] == 0)
+        def matikan(*args, **kwargs):
+            s.settings["wd_auto"] = False
+            return info
+        app.pr._get = Mock(side_effect=matikan)
+        a["balance"] = 0.35
+        cek("OFF saat baca wallet mencegah POST berikutnya",
+            app.maybe_auto_wd(a)["status"] == "skip" and app.pr._post.call_count == 1)
+        s.settings["wd_auto"] = True
+        s.save()
+        s.save()
+        pathlib.Path(s.path).write_text("bad")
+        cek("pemulihan dari bak OFF", eng.Store(tmp).settings["wd_auto"] is False)
+        pathlib.Path(s.path).write_text(json.dumps({"settings": {"wd_auto": True}}))
+        cek("upgrade pertama OFF", eng.Store(tmp).settings["wd_auto"] is False)
 
 
 def test_wd_amount():
@@ -595,11 +680,13 @@ def test_adaptasi_50_akun():
         "Password dashboard salah" not in dash
         and "ISI PASSWORD BACKUP PANEL LAMA" in dash
         and "1 KEY PER BARIS" in dash)
-    cek("polling tidak rerender isi saat fokus/dirty, statistik saja",
+    cek("polling melindungi fokus dan draf tanpa membekukan saldo",
         "function inputSedangDipakai()" in dash
         and '["INPUT","TEXTAREA","SELECT"].includes(aktif.tagName)' in dash
-        and "Object.keys(dirtyInputs).length>0" in dash
-        and 'if(!paksa&&inputSedangDipakai()&&$("isi").innerHTML.trim())return;' in dash
+        and 'Object.keys(dirtyInputs).some(id=>$(id)!==null)' in dash
+        and 'if(!paksa&&inputSedangDipakai()&&$("isi").innerHTML.trim()){' in dash
+        and 'data-saldo-akun' in dash and 'const total=data.stats.saldo;' in dash
+        and 'id="status_wd"' in dash
         and 'oninput="cari=this.value" onchange="gambar(true)"' in dash)
     cek("polling tidak menghapus input Setting dirty",
         "dirtyInputs" in dash
@@ -2621,6 +2708,7 @@ if __name__ == "__main__":
     test_pending_uncertain_tidak_diklik_ulang()
     test_store_atomik()
     test_wd_amount()
+    test_saldo_dan_auto_wd()
     test_payload_profile_proxy()
     test_clean_settings()
     test_retry_dari_setting()

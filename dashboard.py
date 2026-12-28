@@ -74,7 +74,7 @@ label{font-size:13px;color:var(--mut)}
 <div class="sub">Kelola &amp; pantau semua akun · versi baru minimal</div></div>
 <span class="pill" id="sistem">Memuat…</span>
 <button onclick="logout()">Logout</button></div>
-<div id="atas"></div><div id="msg"></div>
+<div id="peringatan" role="alert" style="color:var(--amber)"></div><div id="atas"></div><div id="msg"></div>
 <nav class="tabs" id="tabs"></nav><div id="isi">Memuat...</div>
 <div class="controls"><div class="controls-inner">
 <span class="state" id="bawah"></span>
@@ -87,6 +87,7 @@ label{font-size:13px;color:var(--mut)}
 let csrf="",data=null,tab="akun",cari="",riwayatFilter="semua",riwayatAkun="",importFile=null,importStatus="",importBusy=false,importPass="";
 let dirtyInputs={};
 function catatDirty(e){const el=e.target;if(!el||!el.id||el.type==="file")return;
+ if(!/^(s_|f_|b_)/.test(el.id))return; // filter bukan draf formulir
  dirtyInputs[el.id]={value:el.value,checked:!!el.checked};}
 document.addEventListener("input",catatDirty);
 document.addEventListener("change",catatDirty);
@@ -104,7 +105,17 @@ async function api(path,body){const r=await fetch(path,{method:body?"POST":"GET"
  body:body?JSON.stringify(body):undefined});
  const j=await r.json().catch(()=>({}));j._status=r.status;if(j.csrf)csrf=j.csrf;
  if(j.pesan)$("msg").textContent=j.pesan;return j;}
-async function muat(paksa){data=await api("/api/status");gambar(!!paksa);}
+let urutan=0,diterapkan=0;
+async function muat(paksa){
+ const id=++urutan;
+ try{
+  const baru=await api("/api/status");
+  if(id<diterapkan)return;
+  if(baru._status!==200||!baru.stats||!baru.settings)throw Error("status");
+  diterapkan=id;data=baru;gambar(!!paksa);
+  $("peringatan").textContent="";
+ }catch(e){if(id>=diterapkan)$("peringatan").textContent="Status belum diperbarui. Saldo dan Auto WD bisa tidak terkini. Cek koneksi atau login ulang.";}
+}
 async function logout(){await api("/api/logout",{});location.reload();}
 async function aksi(a,nama){const j=await api("/api/aksi",{aksi:a,nama:nama||""});
  if(j._status>=200&&j._status<300){if(a==="reset_setting")hapusDirty("s_");
@@ -121,7 +132,7 @@ function kelasSt(a){const s=String(a.status).toLowerCase();
  return a.running?"ok":"";}
 function kartu(a){
  const max=data.settings.max_hari,pct=max?Math.min(100,a.hari_ini/max*100):0;
- return `<div class="card"><span class="sal">$${a.balance>=0?a.balance.toFixed(4):"-"}<div class="kecil">saldo</div></span>
+ return `<div class="card"><span class="sal"><span data-saldo-akun="${esc(a.nama)}">$${a.balance>=0?a.balance.toFixed(4):"-"}</span><div class="kecil">saldo</div></span>
  <div class="nama">${esc(a.nama)}</div>
  <span class="st ${kelasSt(a)}">● ${esc(a.status)}${a.running?" · jalan":""}</span>
  <div class="status">Target ${esc(a.target)} · jam ini ${a.jam_ini}/${data.settings.max_jam||"∞"}</div>
@@ -199,7 +210,7 @@ function tabWD(){
  <td>${esc(w.status)}</td><td>${esc(w.message)} ${esc(w.wallet_masked||"")}</td></tr>`).join("")}
  </table></div>`;}
 function tabDompet(){
- const total=data.accounts.reduce((x,a)=>x+(a.balance>0?a.balance:0),0);
+ const total=data.stats.saldo;
  return `<div class="panel"><h3>Dompet</h3>
  <div class="hero" style="margin:0 0 12px"><div class="k">TOTAL SALDO SEMUA AKUN</div>
  <div class="saldo">$${total.toFixed(4)}</div>
@@ -319,7 +330,9 @@ ${chk("s_hemat_media","Hemat kuota: sembunyikan gambar/video",s.hemat_media)}
  ${num("s_batas_log","Batas baris log",s.batas_log,100,10000,100)}
  ${num("s_tz","Offset timezone (jam, WIB=7)",s.offset_timezone_jam,-12,14,0.5)}
  <h4>Dompet &amp; Biaya Kernel</h4>
- ${chk("s_wd","Auto WD &gt; $0.10",s.wd_auto)}
+ ${chk("s_wd","Auto WD — tarik otomatis jika saldo &gt; $0.10",s.wd_auto)}
+ <div class="kecil">Centang untuk ON, kosongkan untuk OFF, lalu klik SIMPAN SETTING.
+ Lihat status tersimpan di bagian atas. Saat ON, penarikan bisa berjalan meski sistem berhenti.</div>
  <label>Saldo/kredit Kernel terakhir $ (manual dari dashboard.onkernel.com)</label>
  <input id="s_wallet" type="number" step="0.01" value="${s.kernel_wallet_last||""}">
  <h4>Proxy sendiri (opsional — plan Free Kernel MENOLAK proxy custom; bawaan MATI pakai proxy bawaan Kernel)</h4>
@@ -347,6 +360,12 @@ ${chk("s_hemat_media","Hemat kuota: sembunyikan gambar/video",s.hemat_media)}
  <div class="acts"><button id="b_btn" class="primary" ${importBusy?"disabled":""} onclick="importAkun()">${importBusy?"MENGIMPORT...":"IMPORT FILE ITU"}</button></div></div>`;}
 async function simpanSetting(){
  const v=id=>$(id).value,n=id=>+$(id).value,c=id=>$(id).checked;
+ const ubahWD=!!dirtyInputs.s_wd;
+ const nyalakan=ubahWD&&c("s_wd")&&!data.settings.wd_auto;
+ if(nyalakan&&!confirm("Aktifkan Auto WD untuk semua akun? Saldo di atas $0.10 bisa ditarik otomatis ke wallet terdaftar, termasuk saat sistem berhenti.")){
+  $("s_wd").checked=false;delete dirtyInputs.s_wd;
+  $("msg").textContent="Dibatalkan. Setting belum disimpan.";return;
+ }
  const j=await api("/api/setting",{
  kernel_api_key:v("s_key"),kernel_key_ganti_total:c("s_key_ganti_total"),mode_akun:v("s_mode"),jenis_tugas:v("s_jenis"),
  paralel:n("s_paralel"),stagger_detik:n("s_stagger"),pacing_global_detik:n("s_pacing"),max_jam:n("s_jam"),max_hari:n("s_hari"),
@@ -369,12 +388,12 @@ async function simpanSetting(){
  surfing_jeda_cek_detik:n("s_surfing_jeda"),
  auto_start:c("s_auto_start"),auto_restart:c("s_auto_restart"),
  jeda_restart_detik:n("s_jeda_restart"),batas_log:n("s_batas_log"),
- offset_timezone_jam:n("s_tz"),wd_auto:c("s_wd"),
+ offset_timezone_jam:n("s_tz"),...(ubahWD?{wd_auto:c("s_wd"),wd_confirm:nyalakan}:{}),
  kernel_wallet_last:n("s_wallet")||0,
  proxy_on:c("s_proxy_on"),proxy_raw:v("s_proxy_raw"),proxy_scheme:v("s_pscheme"),proxy_host:v("s_phost"),
  proxy_port:n("s_pport"),proxy_user:v("s_puser"),
  proxy_pass:v("s_ppass")});
- if(j._status>=200&&j._status<300)hapusDirty("s_");muat(true);}
+ if(j._status>=200&&j._status<300)hapusDirty("s_");await muat(true);}
 async function exportAkun(){
  const j=await api("/api/export",{});
  if(!j.data)return;
@@ -403,7 +422,7 @@ async function importAkun(){
   const pw=($("b_pass")&&$("b_pass").value)||importPass||"";
   const j=await api("/api/import",{data_b64:btoa(bin),filename:f.name,
    backup_password:pw});
-  if(j._status>=200&&j._status<300){importFile=null;importPass="";delete dirtyInputs.b_pass;
+  if(j._status>=200&&j._status<300){importFile=null;importPass="";delete dirtyInputs.b_pass;delete dirtyInputs.s_wd;
    setImportStatus("\u2705 "+(j.pesan||"Import selesai."));}
   else setImportStatus("\u274c Import GAGAL: "+(j.pesan||("HTTP "+j._status)));
  }catch(e){setImportStatus("\u274c Import GAGAL: "+e.message);}
@@ -413,8 +432,8 @@ function inputSedangDipakai(){
  const aktif=document.activeElement;
  const fokusInput=!!(aktif&&aktif.id&&
   ["INPUT","TEXTAREA","SELECT"].includes(aktif.tagName));
- return fokusInput||Object.keys(dirtyInputs).length>0||
-  !!importFile||importBusy;}
+ return fokusInput||(tab==="setting"&&(
+  Object.keys(dirtyInputs).some(id=>$(id)!==null)||!!importFile||importBusy));}
 function gambar(paksa){
  if(!data||!data.stats)return;
  const aktif=document.activeElement;
@@ -426,7 +445,8 @@ function gambar(paksa){
  $("atas").innerHTML=`<div class="hero"><div class="k">TOTAL SALDO</div>
  <div class="saldo">$${st.saldo.toFixed(4)}</div>
  <div class="sub">${st.total} akun · ${esc(data.settings.jenis_tugas)} ·
- mode ${esc(data.settings.mode_akun)} · auto WD &gt; $0.10 ·
+ mode ${esc(data.settings.mode_akun)} ·
+  <strong id="status_wd" style="color:var(--${data.settings.wd_auto?"amber":"txt"})">Auto WD: ${data.settings.wd_auto?"ON (&gt; $0.10)":"OFF"}</strong> ·
  penghasilan hari ini $${(st.earn_today||0).toFixed(4)} ·
  ${st.feedback} Feedback · ${st.suspend} Suspend · ${st.logout||0} Logout</div></div>
  <div class="stats">
@@ -446,10 +466,14 @@ function gambar(paksa){
   `<button class="${tab===k?"on":""}" onclick="tab='${k}';gambar(true)">${label}${
    n===null?"":` <span class="count">${n}</span>`}</button>`).join("");
  $("bawah").textContent=st.running?`${st.aktif} akun jalan`:"Sistem berhenti";
- // Polling TIDAK rerender isi saat user mengetik / ada input dirty:
- // statistik di atas + tab + status bawah saja yang diperbarui.
- // Ini mencegah semua input teks glitch/kehilangan fokus tiap 5 detik.
- if(!paksa&&inputSedangDipakai()&&$("isi").innerHTML.trim())return;
+ // Jangan ganti input yang sedang diketik. Perbarui saldo kartu saja.
+ if(!paksa&&inputSedangDipakai()&&$("isi").innerHTML.trim()){
+  const saldo=new Map(data.accounts.map(a=>[a.nama,a.balance]));
+  document.querySelectorAll("#isi [data-saldo-akun]").forEach(el=>{
+   const nilai=saldo.get(el.dataset.saldoAkun);
+   el.textContent=nilai>=0?"$"+nilai.toFixed(4):"$-";});
+  return;
+ }
  $("isi").innerHTML=
   tab==="akun"?daftarAkun("akun"):
   tab==="feedback"?daftarAkun("feedback"):
@@ -501,7 +525,15 @@ def gabung_stok_key(stok_lama, teks_baru, ganti_total=False):
 
 
 def apply_setting(body):
+    with ENGINE.store.lock:
+        return _apply_setting_locked(body)
+
+
+def _apply_setting_locked(body):
     s = ENGINE.store.settings
+    if (body.get("wd_auto") is True and s.get("wd_auto") is not True
+            and body.get("wd_confirm") is not True):
+        raise ValueError("Aktivasi Auto WD perlu konfirmasi. Muat ulang halaman.")
     if str(body.get("proxy_raw") or "").strip():
         parsed = eng.parse_proxy(body["proxy_raw"])
         body = dict(body, **parsed)
@@ -540,7 +572,11 @@ def apply_setting(body):
         # Proxy dimatikan: sisa istirahat PROXY GAGAL lama semua
         # akun dibersihkan + worker yang tidur bangun (wake_check).
         ENGINE.bersihkan_sisa_proxy_semua(simpan=False)
-    ENGINE.store.save()
+    try:
+        ENGINE.store.save()
+    except Exception:
+        ENGINE.store.settings = ENGINE.pr.settings = s
+        raise
     ENGINE.refresh_semaphore()
     perlu = -(-max(1, len(ENGINE.store.accounts)) // 5)
     stok = len(eng.kernel_keys(baru))
@@ -551,7 +587,7 @@ def apply_setting(body):
                           f"ke {baru['paralel']} (maks {eng.PARALEL_MAKS}).")
     except (TypeError, ValueError):
         pass
-    return "Setting tersimpan." + peringatan + (
+    return "Setting tersimpan. Auto WD: " + ("ON." if baru["wd_auto"] else "OFF.") + peringatan + (
         f" Stok API key Kernel: {stok} (butuh minimal {perlu} untuk "
         f"{len(ENGINE.store.accounts)} akun, maks 5 akun/key)."
         if stok else " API key Kernel belum diisi.")
@@ -567,6 +603,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()

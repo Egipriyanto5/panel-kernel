@@ -64,7 +64,7 @@ DEFAULT_SETTINGS = {
     "reuse_session_detik": 259200,  # umur session tetap maks 72 jam
     "proxy_port": 823, "proxy_user": "", "proxy_pass": "",
     "proxy_scheme": "http",
-    "wd_auto": True, "ua": UA_DEFAULT,
+    "wd_auto": False, "ua": UA_DEFAULT,
     "kernel_wallet_last": 0, "kernel_wallet_baseline": 0,
     # --- dari PR Automation Render, versi aman kita ---
     "mode_akun": "bersamaan",          # satu|bergantian|bersamaan
@@ -141,6 +141,9 @@ def clean_settings(masuk, sekarang=None):
         if k in _CHOICES:
             if v in _CHOICES[k]:
                 out[k] = v
+        elif k == "wd_auto":
+            # Hanya boolean JSON true, bukan string atau angka.
+            out[k] = v is True
         elif k in _BOOL_KEYS:
             out[k] = bool(v)
         elif k == "paralel":
@@ -166,6 +169,7 @@ def clean_settings(masuk, sekarang=None):
             out[k] = max(0, int(float(out[k])))
         except (TypeError, ValueError):
             out[k] = DEFAULT_SETTINGS[k]
+    out["wd_auto"] = out.get("wd_auto") is True
     out["kernel_per_key"] = 5  # keputusan Egi: 1 API key maks 5 akun tetap
     return out
 
@@ -627,9 +631,21 @@ def prune_queue(a, now=None):
     return a["queue"]
 
 
+def _saldo_valid(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        value = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
+
+
 def normalize_account(a, now=None):
     """Migrasi state lama: pending awet -> blokir berjangka."""
     now = time.time() if now is None else now
+    saldo = _saldo_valid(a.get("balance"))
+    a["balance"] = saldo if saldo is not None else -1
     # Full cookie IG tersimpan: bersihkan ke format Playwright,
     # sessionid ikut dari cookie itu kalau field lama kosong.
     if a.get("ig_cookies"):
@@ -1053,10 +1069,7 @@ def cabinet_wallet_info(r):
     addr = ((wd.get("addresses") or {}).get("usdt_bep20") or {})
     wallet = _clean(addr.get("address")
                     or (wd.get("last") or {}).get("usdt_bep20"))
-    try:
-        bal = float(r.get("balance"))
-    except (TypeError, ValueError):
-        bal = None
+    bal = _saldo_valid(r.get("balance"))
     blocked = ""
     if r.get("restricted"):
         blocked = "akun dibatasi (restricted)"
@@ -1344,6 +1357,9 @@ class Store:
                        for k in _SECRET_KEYS}
             mentah = data["settings"]
             self.settings = clean_settings(mentah)
+            # Default lama ON bukan persetujuan; jangan aktifkan dari cadangan.
+            if p != self.path or data.get("wd_opt_in_v1") is not True:
+                self.settings["wd_auto"] = False
             self.settings.update(rahasia)
             # Migrasi sekali (26 Des, keputusan Egi): proxy jadi
             # opsional default MATI + stagger 15 detik jangan
@@ -1459,6 +1475,7 @@ class Store:
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"settings": self.settings,
+                           "wd_opt_in_v1": self.settings.get("wd_auto") is True,
                            "accounts": self.accounts,
                            "global_blacklist": {
                                "gone": self.gone_until,
@@ -1792,7 +1809,7 @@ class PrClient:
         # GET). Saldo <2 menit lalu cukup; WD/manual paksa=True.
         if not paksa and time.time() - float(
                 a.get("balance_time") or 0) < 120 \
-                and (a.get("balance") or -1) >= 0:
+                and _saldo_valid(a.get("balance")) is not None:
             return {"balance": a.get("balance"), "wallet": "",
                     "blocked": ""}
         r = self._get(a, "/api/cabinet/wallet", referer="/wallet")
@@ -2120,9 +2137,12 @@ class Engine:
             if not a or account_state(a) != "LENGKAP":
                 continue
             try:
-                self.pr.fetch_wallet(a, paksa=True)
-                ok += 1
+                info = self.pr.fetch_wallet(a, paksa=True)
+                if _saldo_valid(info.get("balance")) is None:
+                    gagal += 1
+                    continue
                 self.maybe_auto_wd(a)
+                ok += 1
             except Exception:
                 gagal += 1
         self.store.save()
@@ -2527,7 +2547,7 @@ class Engine:
             if isinstance(data, dict) and isinstance(
                     data.get("settings"), dict):
                 self.store.settings = clean_settings(
-                    data["settings"], self.store.settings)
+                    dict(data["settings"], wd_auto=False), self.store.settings)
                 self.store.settings.update(rahasia)
                 if "kernel_per_key" not in data["settings"]:
                     # Backup Panel Steel lama: API key Steel tidak
@@ -2662,7 +2682,9 @@ class Engine:
 
     # ----- auto WD -----
     def maybe_auto_wd(self, a):
-        if not self.store.settings.get("wd_auto"):
+        if self.store.settings.get("wd_auto") is not True:
+            return None
+        if _saldo_valid(a.get("balance")) is None:
             return None
         if wd_amount(a.get("balance")) is None and not a.get("wd_intent"):
             if not a.get("wd_armed", True):
@@ -2672,7 +2694,7 @@ class Engine:
         return self._withdraw(a)
 
     def wd_sweep(self):
-        if not self.store.settings.get("wd_auto"):
+        if self.store.settings.get("wd_auto") is not True:
             return
         for a in list(self.store.accounts):
             if account_state(a) != "LENGKAP":
@@ -2720,7 +2742,7 @@ class Engine:
 
     def _withdraw_locked(self, a, paksa=False):
         nama = a["nama"]
-        if not paksa and not self.store.settings.get("wd_auto"):
+        if not paksa and self.store.settings.get("wd_auto") is not True:
             return {"status": "skip", "message": f"[{nama}] Auto WD mati."}
         if time.time() - (a.get("wd_error_time") or 0) < 3600:
             return {"status": "skip", "message": f"[{nama}] WD cooldown error."}
@@ -2732,11 +2754,11 @@ class Engine:
             msg = f"[{nama}] WD gagal cek wallet: {type(e).__name__}"
             self._catat_wd(a, "error", 0, "", "", msg, type(e).__name__)
             return {"status": "error", "message": msg}
-        bal = info["balance"] if info["balance"] is not None \
-            else (a.get("balance") or 0)
+        bal = _saldo_valid(info.get("balance"))
+        if bal is None:
+            return {"status": "skip", "message": f"[{nama}] WD batal: saldo terbaru tidak valid."}
+        # Penurunan saldo tidak membuktikan WD sebelumnya berhasil.
         intent = a.get("wd_intent") if isinstance(a.get("wd_intent"), dict) else None
-        if intent and bal < (intent.get("amount") or 0):
-            a["wd_intent"], a["wd_armed"], intent = None, True, None
         amount = wd_amount(bal)
         if info["blocked"] or not wallet_valid(info["wallet"]) or amount is None:
             sebab = info["blocked"] or (
@@ -2760,8 +2782,12 @@ class Engine:
                     "message": f"[{nama}] WD sudah submit, nunggu balance turun."}
         intent = {"key": uuid.uuid4().hex, "amount": amount,
                   "created_at": time.time()}
-        a["wd_intent"], a["wd_armed"] = intent, False
-        self.store.save()
+        with self.store.lock:
+            # OFF yang tersimpan sewaktu fetch harus menghentikan WD otomatis.
+            if not paksa and self.store.settings.get("wd_auto") is not True:
+                return {"status": "skip", "message": f"[{nama}] Auto WD mati."}
+            a["wd_intent"], a["wd_armed"] = intent, False
+            self.store.save()
         try:
             r = self.pr._post(a, "/api/wallet/withdraw", {
                 "amount": amount, "method": "usdt_bep20",
@@ -2779,11 +2805,12 @@ class Engine:
             a["wd_intent"] = None
             wid = r.get("withdrawalId") or ""
             try:
-                self.pr.fetch_wallet(a)
+                fresh = self.pr.fetch_wallet(a, paksa=True)
+                if _saldo_valid(fresh.get("balance")) is None:
+                    a["balance"], a["balance_time"] = -1, 0
             except Exception:
-                a["balance"] = max(0.0, bal - amount)
-                a["balance_time"] = time.time()
-            if wd_amount(a.get("balance")) is None:
+                a["balance"], a["balance_time"] = -1, 0
+            if a["balance"] >= 0 and wd_amount(a["balance"]) is None:
                 a["wd_armed"] = True
             self.store.save()
             msg = (f"[{nama}] WD terkirim ${amount:.2f} ke "
