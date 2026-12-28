@@ -2599,6 +2599,23 @@ def test_web_pr_dan_anti_rebutan():
                                 "https://pr.social/tasks/123",
                                 tunggu_ms=15000) is None
             and sb.PR_TASKS_URL in p2.goto_ke)
+        # Tombol Indonesia "Periksa follow saya" + status
+        # "Sedang ditinjau" = terkirim (screenshot Egi 28 Des).
+        cek("PR_SELESAI memuat Periksa follow/like saya",
+            "Periksa follow saya" in sb.PR_SELESAI
+            and "Periksa like saya" in sb.PR_SELESAI)
+        asli_teks = sb._page_text
+        sb._page_text = lambda page: "Ikuti di Instagram " \
+            "Sedang ditinjau @prsocial.app"
+        try:
+            p3 = _Page()
+            cek("status Sedang ditinjau = selesai terkirim",
+                sb._klik_selesai_pr(
+                    p3, "prsocial.app",
+                    "https://pr.social/tasks/123") ==
+                "Sedang ditinjau")
+        finally:
+            sb._page_text = asli_teks
     finally:
         sb._klik_teks = asli_klik
 

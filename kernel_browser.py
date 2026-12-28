@@ -1306,10 +1306,17 @@ def _attempt_pakai(entry, account, settings, url, aksi):
 PR_TASKS_URL = "https://pr.social/tasks?net=instagram"
 PR_MULAI = ("Mulai", "Ambil tugas", "Ambil", "Kerjakan",
             "Lakukan tugas", "Buka tugas", "Start", "Take task")
-PR_SELESAI = ("Check", "Verify", "Periksa", "Selesai", "Done",
+PR_SELESAI = ("Periksa follow saya", "Periksa like saya",
+              "Check my follow", "Check my like",
+              "Check", "Verify", "Periksa", "Selesai", "Done",
               "Submit", "Report", "Lapor", "Verifikasi", "Claim",
               "Klaim", "Cek tugas", "Cek", "Confirm", "Konfirmasi",
               "Complete", "Finish", "Dapatkan", "Kirim")
+# Sesudah tombol periksa diklik, pr.social menampilkan status
+# "Sedang ditinjau" (review maks 60 menit) — itu BUKTI tugas
+# terkirim, bukan gagal. Screenshot Egi 28 Des 22.04.
+PR_DITINJAU = ("sedang ditinjau", "under review", "in review",
+               "being reviewed", "pemeriksaan biasanya")
 
 def parse_pr_task_rows(texts):
     """Baris DOM pr.social -> tugas follow/like IG.
@@ -1409,8 +1416,18 @@ def _klik_selesai_pr(page, target, detail_url=None,
     reload_sudah = False
     daftar_sudah = tujuan == PR_TASKS_URL
     while True:
+        # Sudah terkirim/ditinjau sebelum tombol ketemu (mis.
+        # klik sebelumnya berhasil tapi panel mengira gagal):
+        # anggap selesai, jangan klaim gagal.
+        teks_halaman = _page_text(page).lower()
+        if any(k in teks_halaman for k in PR_DITINJAU):
+            return "Sedang ditinjau"
         selesai = _klik_teks(page, PR_SELESAI, timeout_ms=2500)
         if selesai:
+            page.wait_for_timeout(2500)
+            teks_halaman = _page_text(page).lower()
+            if any(k in teks_halaman for k in PR_DITINJAU):
+                return selesai + " (Sedang ditinjau)"
             return selesai
         if lewat >= tunggu_ms:
             return None
