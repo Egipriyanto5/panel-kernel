@@ -10,7 +10,7 @@ Aturan aman yang dipertahankan (sederhana):
   default 10/240/2mnt, 0 = tanpa cap; keputusan Egi 27 Des: cap
   tidak dikunci maks 10/240 lagi. 10 follow/jam selesai ~20 menit,
   session Kernel dipakai ulang
-  idle antar tugas maks 12 menit, tidak bikin session baru tiap tugas)
+  standby antar tugas maks 72 jam, tidak bikin session baru tiap tugas)
 - paralel tetap maks 50, stagger 15 detik antar akun (keputusan Egi:
   jangan jalan serentak), stok API key maks browser/key sesuai Setting (Free=5)
   (50 akun = min 5 key); proxy OPSIONAL default MATI (keputusan Egi
@@ -48,7 +48,7 @@ import requests
 
 BASE = "https://pr.social"
 KERNEL_BASE = "https://api.onkernel.com"  # docs kernel.sh
-KERNEL_TIMEOUT_DETIK = 300  # timeout inaktivitas browser (pengaman)
+KERNEL_TIMEOUT_DETIK = 259200  # standby maks 72 jam; session akun tetap sama
 KERNEL_HEADLESS_PER_DETIK = 0.0000166667  # $/detik headless (pricing docs)
 UA_DEFAULT = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36")
@@ -56,12 +56,12 @@ DATA_DIR = os.environ.get("PANEL_DATA_DIR") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "data")
 
 DEFAULT_SETTINGS = {
-    "max_jam": 10, "max_hari": 240, "jeda_menit": 2, "paralel": 5,
+    "max_jam": 25, "max_hari": 0, "jeda_menit": 2, "paralel": 5,
     "kernel_per_key": 5, "kernel_proxy_bawaan": True,
     "kernel_api_key": "", "kernel_api_keys": [], "proxy_on": False, "proxy_host": "",
     "migrasi_proxy_opsional": False, "migrasi_session_reuse": False,
-    "migrasi_pacing_pr": False,
-    "reuse_session_detik": 0,   # Kernel: browser dihapus sesudah tugas
+    "migrasi_pacing_pr": False, "migrasi_kernel_tetap": False,
+    "reuse_session_detik": 259200,  # umur session tetap maks 72 jam
     "proxy_port": 823, "proxy_user": "", "proxy_pass": "",
     "proxy_scheme": "http",
     "wd_auto": True, "ua": UA_DEFAULT,
@@ -73,16 +73,16 @@ DEFAULT_SETTINGS = {
     "pr_login_timeout_ms": 90000,      # batas tunggu request pr.social
     "pr_ua": "",                       # kosong = UA bawaan
     "tunggu_follow_ms": 20000, "tunggu_like_ms": 20000,
-    "retry_tugas": 2,                  # retry SEBELUM klik saja
+    "retry_tugas": 1,                  # retry SEBELUM klik saja (screenshot)
     "batalkan_macet_awal": True,
-    "hemat_media": False,              # cara lama: media tidak diblokir
+    "hemat_media": True,               # gambar/video diblokir (screenshot)
     "screenshot_sebelum_follow": False,
     "istirahat_action_block_jam": 24,
     "lanjut_otomatis": True, "jeda_lanjut_detik": 15,
     "jeda_lapor_detik": 3, "batas_cek_status": 3,
-    "idle_session_detik": 300,         # timeout inaktivitas browser Kernel
-    "kuota_aktif": False, "kuota_maks": 3.0,
-    "kuota_refill_per_jam": 10.0,      # aman = cap kita, BUKAN 25/jam
+    "idle_session_detik": 120,         # jeda sebelum standby (screenshot)
+    "kuota_aktif": True, "kuota_maks": 3.0,
+    "kuota_refill_per_jam": 25.0,      # 0,006944444/detik (screenshot)
     "kuota_follow": 1.0, "kuota_like": 0.5, "kuota_min_like": 2.0,
     "tahan_tugas_detik": 60, "jeda_aman_detik": 10,
     "jeda_cek_kosong_detik": 60,
@@ -91,11 +91,6 @@ DEFAULT_SETTINGS = {
     "auto_start": False, "auto_restart": False,
     "jeda_restart_detik": 5, "batas_log": 2000,
     "offset_timezone_jam": 7,
-    "unfollow_aktif": False, "unfollow_jam": 23,
-    "unfollow_durasi_menit": 30, "unfollow_per_gelombang": 20,
-    "unfollow_jeda_gelombang_detik": 300,
-    "unfollow_jeda_min_detik": 45, "unfollow_jeda_max_detik": 80,
-    "unfollow_whitelist": "",
     "surfing_aktif": False, "surfing_jeda_cek_detik": 5,
 }
 # spesifikasi validasi: (min, maks) angka; pilihan untuk enum
@@ -106,18 +101,14 @@ _NUM_SPEC = {
     "tunggu_follow_ms": (1000, 120000), "tunggu_like_ms": (1000, 120000),
     "retry_tugas": (0, 5), "istirahat_action_block_jam": (1, 168),
     "jeda_lanjut_detik": (0, 3600), "jeda_lapor_detik": (0, 120),
-    "batas_cek_status": (1, 10), "idle_session_detik": (60, 3600),
-    "reuse_session_detik": (0, 720), "kernel_per_key": (1, 150),
+    "batas_cek_status": (1, 10), "idle_session_detik": (10, 300),
+    "reuse_session_detik": (0, 259200), "kernel_per_key": (5, 5),
     "kuota_maks": (0.5, 100), "kuota_refill_per_jam": (0.1, 100),
     "kuota_follow": (0.1, 10), "kuota_like": (0.1, 10),
     "kuota_min_like": (0, 100), "tahan_tugas_detik": (0, 600),
     "jeda_aman_detik": (0, 3600), "jeda_cek_kosong_detik": (5, 3600),
     "jeda_restart_detik": (1, 600), "batas_log": (100, 10000),
-    "offset_timezone_jam": (-12, 14), "unfollow_jam": (0, 23),
-    "unfollow_durasi_menit": (1, 720), "unfollow_per_gelombang": (1, 100),
-    "unfollow_jeda_gelombang_detik": (0, 7200),
-    "unfollow_jeda_min_detik": (5, 3600),
-    "unfollow_jeda_max_detik": (5, 3600),
+    "offset_timezone_jam": (-12, 14),
     "surfing_jeda_cek_detik": (5, 3600), "stagger_detik": (0, 120),
     "pacing_global_detik": (0, 30), "klik_timeout_ms": (3000, 30000),
     "kernel_wallet_last": (0, 1000000), "kernel_wallet_baseline": (0, 1000000),
@@ -125,9 +116,9 @@ _NUM_SPEC = {
 _FLOAT_KEYS = {k for k in _NUM_SPEC if k.startswith("kuota_")
                or k in ("offset_timezone_jam", "kernel_wallet_last",
                         "kernel_wallet_baseline")}
-_BOOL_KEYS = {"proxy_on", "kernel_proxy_bawaan", "migrasi_proxy_opsional", "migrasi_session_reuse", "migrasi_pacing_pr", "wd_auto", "batalkan_macet_awal", "hemat_media",
+_BOOL_KEYS = {"proxy_on", "kernel_proxy_bawaan", "migrasi_proxy_opsional", "migrasi_session_reuse", "migrasi_pacing_pr", "migrasi_kernel_tetap", "wd_auto", "batalkan_macet_awal", "hemat_media",
               "screenshot_sebelum_follow", "lanjut_otomatis", "kuota_aktif",
-              "auto_start", "auto_restart", "unfollow_aktif",
+              "auto_start", "auto_restart",
               "surfing_aktif"}
 _CHOICES = {"mode_akun": ("satu", "bergantian", "bersamaan"),
             "jenis_tugas": ("semua", "follow", "like"),
@@ -175,8 +166,7 @@ def clean_settings(masuk, sekarang=None):
             out[k] = max(0, int(float(out[k])))
         except (TypeError, ValueError):
             out[k] = DEFAULT_SETTINGS[k]
-    if out["unfollow_jeda_max_detik"] < out["unfollow_jeda_min_detik"]:
-        out["unfollow_jeda_max_detik"] = out["unfollow_jeda_min_detik"]
+    out["kernel_per_key"] = 5  # keputusan Egi: 1 API key maks 5 akun tetap
     return out
 
 
@@ -288,25 +278,6 @@ def catat_saldo(a, saldo_baru, settings, now=None):
     a["balance"], a["balance_time"] = saldo_baru, now
 
 
-def pilih_unfollow(a, settings, now=None):
-    """Target unfollow aman: hasil follow kita sendiri, umur >24 jam,
-    tidak di whitelist. Return daftar target."""
-    now = time.time() if now is None else now
-    putih = {x.strip().lstrip("@").lower() for x in
-             re.split(r"[,\s]+", str(settings.get("unfollow_whitelist") or ""))
-             if x.strip()}
-    out = []
-    for f in a.get("followed") or []:
-        if not isinstance(f, dict):
-            continue
-        target = str(f.get("target") or "").strip()
-        if not target or target.lower() in putih:
-            continue
-        if now - float(f.get("time") or 0) < 86400:
-            continue
-        out.append(target)
-    return out
-
 # Filter left>500 DIHAPUS (keputusan Egi 27 Des): akun tidak dapat
 # tugas dari pagi gara-gara filter itu. Semua tugas follow/like IG
 # valid boleh diambil berapa pun left-nya. Fetch daftar TANPA
@@ -326,12 +297,8 @@ KERNEL_PER_KEY = 5  # bawaan plan Free; bisa diatur di Setting
 
 
 def kernel_per_key(settings):
-    """Maks browser bersamaan per API key (plan Free = 5)."""
-    try:
-        return max(1, min(150, int((settings or {}).get(
-            "kernel_per_key") or KERNEL_PER_KEY)))
-    except (TypeError, ValueError):
-        return KERNEL_PER_KEY
+    """Maks akun tetap per API key: 5 (keputusan Egi 28 Des)."""
+    return KERNEL_PER_KEY
 
 
 # ---------- proxy rotate (BUKAN sticky) ----------
@@ -675,6 +642,10 @@ def normalize_account(a, now=None):
         a["ig_cookies"] = []
     if not isinstance(a.get("ig_cookie_profiles"), dict):
         a["ig_cookie_profiles"] = {}
+    a.setdefault("kernel_key_id", "")
+    a.setdefault("kernel_session_id",
+                 a.get("kernel_last_session_id") or "")
+    a.setdefault("kernel_profile_ready", False)
     a["history"] = clean_history(a.get("history"), now)
     blocked_ids(a, now)
     # JANGAN blokir ulang claimed/queue tiap load/restart: blokir
@@ -1263,12 +1234,12 @@ def kernel_profile_name(account):
 def kernel_payload(account, settings, api_key="", proxy_id=""):
     """Body POST /browsers (api.onkernel.com, docs kernel.sh).
 
-    headless (kredit Free $5/bulan: headless $0,0000166667/detik,
-    headful 8x lipat), profile per akun save_changes=True (state
-    tersimpan saat browser dihapus sesudah tugas — standby tetap
-    makan slot concurrency plan Free 5, jadi tidak ditahan idle),
-    timeout inaktivitas 300 detik sebagai pengaman, standby masuk
-    sesudah 10 detik tanpa koneksi. Proxy: custom Egi (proxy_id,
+    headless, profile per akun save_changes=True. Session akun
+    TETAP: timeout_seconds = umur standby maks (bawaan 72 jam),
+    standby_idle_timeout_seconds = jeda sebelum standby (bawaan
+    120 detik screenshot). CDP diputus antar tugas supaya standby
+    tidak ditagih; session yang sama di-reconnect, tidak DELETE
+    tiap tugas. Proxy: custom Egi (proxy_id,
     butuh plan yang mengizinkan BYO/configurable proxy) kalau
     proxy nyala; kalau mati, proxy bawaan Kernel (mode auto +
     challenge handling) kecuali dimatikan di Setting (mode direct).
@@ -1276,8 +1247,10 @@ def kernel_payload(account, settings, api_key="", proxy_id=""):
     profile (kernel_browser._inject_cookies)."""
     body = {
         "headless": True,
-        "timeout_seconds": KERNEL_TIMEOUT_DETIK,
-        "standby_idle_timeout_seconds": 10,
+        "timeout_seconds": max(10, min(259200, int(
+            settings.get("reuse_session_detik") or KERNEL_TIMEOUT_DETIK))),
+        "standby_idle_timeout_seconds": max(10, min(300, int(
+            settings.get("idle_session_detik") or 120))),
         "profile": {"name": kernel_profile_name(account),
                     "save_changes": True},
     }
@@ -1364,6 +1337,7 @@ class Store:
             self.settings["migrasi_proxy_opsional"] = True
             self.settings["migrasi_session_reuse"] = True
             self.settings["migrasi_pacing_pr"] = True
+            self.settings["migrasi_kernel_tetap"] = True
             return
         if isinstance(data.get("settings"), dict):
             rahasia = {k: data["settings"].get(k) or ""
@@ -1392,7 +1366,7 @@ class Store:
             # 27 Des: tidak dikunci maks 10/240 lagi).
             if not self.settings.get("migrasi_session_reuse"):
                 self.settings["jeda_menit"] = 2
-                self.settings["reuse_session_detik"] = 0  # Kernel: hapus browser
+                self.settings["reuse_session_detik"] = 259200
                 self.settings["proxy_on"] = False
                 try:
                     if int(self.settings.get("stagger_detik") or 0) < 15:
@@ -1412,6 +1386,26 @@ class Store:
                 except (TypeError, ValueError):
                     self.settings["pacing_global_detik"] = 4
                 self.settings["migrasi_pacing_pr"] = True
+            # Migrasi sekali (28 Des, perintah Egi + screenshot PR
+            # Automation): 1 API key maks 5 akun tetap, session
+            # browser tetap standby (tidak DELETE/bikin baru tiap
+            # tugas), delay/kuota screenshot, TANPA unfollow.
+            # Sesudah migrasi semua angka tetap bebas diatur Egi.
+            if not self.settings.get("migrasi_kernel_tetap"):
+                self.settings.update(
+                    max_jam=25, max_hari=0, jeda_menit=2,
+                    kernel_per_key=5, reuse_session_detik=259200,
+                    idle_session_detik=120, tunggu_follow_ms=20000,
+                    tunggu_like_ms=20000, retry_tugas=1,
+                    batalkan_macet_awal=True, hemat_media=True,
+                    istirahat_action_block_jam=24,
+                    lanjut_otomatis=True, jeda_lanjut_detik=15,
+                    jeda_lapor_detik=3, batas_cek_status=3,
+                    kuota_aktif=True, kuota_maks=3.0,
+                    kuota_refill_per_jam=25.0, kuota_follow=1.0,
+                    kuota_like=0.5, kuota_min_like=2.0,
+                    tahan_tugas_detik=60, jeda_aman_detik=10,
+                    migrasi_kernel_tetap=True)
             # Paralel di atas maks ter-clamp + diperingatkan.
             # Paralel 50 tetap jalan.
             try:
@@ -1516,7 +1510,9 @@ def new_account(nama):
     return {"nama": nama, "sessionid": "", "ig_cookies": [],
             "ig_cookie_profiles": {}, "cookie_door": "new",
             "cookie_token": "", "cookie_kd": "", "account_id": 0,
-            "kernel_profile_id": "", "kernel_profiles": {}, "proxy_salt": 0, "ua": "",
+            "kernel_profile_id": "", "kernel_profiles": {},
+            "kernel_key_id": "", "kernel_session_id": "",
+            "kernel_profile_ready": False, "proxy_salt": 0, "ua": "",
             "history": [], "queue": [], "queue_ts": {},
             "claimed": [], "pending": None,
             "blocked_tasks": {},
@@ -1826,7 +1822,6 @@ class Engine:
         self.lock = threading.Lock()
         self.running = {}       # nama -> Event stop
         self.desired = set()    # akun yang user mau jalan (auto-restart)
-        self._unfollow_hari = ""
         self.status = {}
         self.inflight = {}
         # Blacklist global PERSISTEN milik Store (state.json):
@@ -1857,13 +1852,15 @@ class Engine:
         # dipakai ulang (maks 12 menit): session idle tetap makan
         # 1 dari 10 browser/key, jadi slot tidak dilepas antar tugas.
         self._key_reservasi = {}
-        self._key_habis = set()       # kid kredit habis, skip rotate
+        self._key_habis = set()       # kid kredit habis
         self._key_penuh_until = {}    # kid -> penuh sementara
         self.wd_lock = threading.Lock()
+        with self.store.lock:
+            self.ikat_semua_akun()
+            self.store.save()
         self.bersihkan_sisa_proxy_semua()
         if wd_loop:
             threading.Thread(target=self._wd_loop, daemon=True).start()
-            threading.Thread(target=self._unfollow_loop, daemon=True).start()
             if self.store.settings.get("auto_start"):
                 threading.Timer(2, self._auto_start).start()
 
@@ -1884,46 +1881,96 @@ class Engine:
                 f"{n} akun dibersihkan, akun bangun tanpa proxy.")
         return n
 
+    # ----- ikatan tetap akun <-> API key Kernel (maks 5/key) -----
+    def _key_terikat(self, a):
+        kid = str((a or {}).get("kernel_key_id") or "")
+        for k in kernel_keys(self.store.settings):
+            if kernel_key_id(k) == kid:
+                return k
+        return ""
+
+    def _hitung_ikatan(self, kecuali=""):
+        hitung = {}
+        for a in self.store.accounts:
+            if a.get("nama") == kecuali:
+                continue
+            kid = str(a.get("kernel_key_id") or "")
+            if kid:
+                hitung[kid] = hitung.get(kid, 0) + 1
+        return hitung
+
+    def _pilih_key_baru(self, kecuali=""):
+        """Key dengan ikatan <5 paling longgar; "" bila semua penuh."""
+        hitung = self._hitung_ikatan(kecuali)
+        calon = [k for k in kernel_keys(self.store.settings)
+                 if hitung.get(kernel_key_id(k), 0) < KERNEL_PER_KEY]
+        if not calon:
+            return ""
+        return min(calon, key=lambda k: hitung.get(kernel_key_id(k), 0))
+
+    def ikat_akun_key(self, a, paksa_baru=False):
+        """Ikat akun ke satu API key tetap. Return api_key atau "".
+
+        Ikatan lama yang key-nya masih ada TIDAK pernah diganti
+        diam-diam. Key baru hanya dipilih untuk akun belum terikat
+        (atau paksa_baru saat key lama sudah dihapus dari stok),
+        maks 5 akun per key."""
+        lama = self._key_terikat(a)
+        if lama and not paksa_baru:
+            return lama
+        key = self._pilih_key_baru(a.get("nama") or "")
+        if not key:
+            if paksa_baru:
+                a["kernel_key_id"] = ""
+                a["kernel_session_id"] = ""
+                a["kernel_profile_ready"] = False
+            return ""
+        if a.get("kernel_key_id") != kernel_key_id(key):
+            # Org key berubah: session/profile lama tidak berlaku.
+            a["kernel_session_id"] = ""
+            a["kernel_last_session_id"] = ""
+            a["kernel_profile_ready"] = False
+        a["kernel_key_id"] = kernel_key_id(key)
+        return key
+
+    def ikat_semua_akun(self):
+        """Migrasi/import/setting: ikat akun belum terikat maks
+        5/key. Return (terikat, belum) — belum = butuh API key baru."""
+        terikat = belum = 0
+        for a in self.store.accounts:
+            if self._key_terikat(a):
+                terikat += 1
+            elif self.ikat_akun_key(a, paksa_baru=bool(
+                    a.get("kernel_key_id"))):
+                terikat += 1
+            else:
+                belum += 1
+        return terikat, belum
+
     def refresh_semaphore(self):
-        # Objek semaphore TIDAK diganti (lihat _SemaphoreParalel):
-        # simpan Setting berulang tidak boleh melipatgandakan slot
-        # paralel. Hanya batasnya yang mengikuti Setting terbaru.
-        # Setting disimpan = stok key mungkin diganti/ditambah:
-        # tandai kredit habis/penuh dibersihkan, dicoba lagi.
+        # Objek semaphore TIDAK diganti (lihat _SemaphoreParalel).
+        # Stok key mungkin ditambah/diganti: bersihkan tanda habis,
+        # ikat akun yang belum terikat / key lamanya sudah dihapus
+        # (maks 5/key). Akun yang key-nya masih ada tidak dipindah.
         self._key_habis = set()
         self._key_penuh_until = {}
+        with self.store.lock:
+            lama = {a["nama"]: a.get("kernel_key_id") or ""
+                    for a in self.store.accounts}
+            self.ikat_semua_akun()
+            berubah = [n for n, kid in lama.items()
+                       if (self.store.find(n) or {}).get(
+                           "kernel_key_id") != kid]
+            if berubah:
+                self.store.save()
+        for nama in berubah:
+            self._lepas_session_akun(nama, paksa=True)
         self.semaphore.set_batas(paralel_efektif(self.store.settings))
 
     def acquire_key(self, stop=None, exclude=None):
-        """Rotate otomatis: key paling longgar, maks browser/key sesuai Setting (Free=5),
-        skip key kredit habis / exclude (sudah dicoba tugas ini).
-        Semua penuh = tunggu slot bebas (tugas belum di-claim).
-        "" = tidak ada key layak, None = STOP."""
-        exclude = set(exclude or ())
-        while stop is None or not stop.is_set():
-            keys = kernel_keys(self.store.settings)
-            if not keys:
-                return ""
-            with self.key_lock:
-                layak = [k for k in keys
-                         if kernel_key_id(k) not in exclude
-                         and kernel_key_id(k) not in self._key_habis]
-                if not layak:
-                    return ""
-                now = time.time()
-                bebas = [k for k in layak
-                         if self.key_load.get(kernel_key_id(k), 0)
-                         < kernel_per_key(self.store.settings)
-                         and self._key_penuh_until.get(
-                             kernel_key_id(k), 0) <= now]
-                if bebas:
-                    key = min(bebas, key=lambda k: self.key_load.get(
-                        kernel_key_id(k), 0))
-                    kid = kernel_key_id(key)
-                    self.key_load[kid] = self.key_load.get(kid, 0) + 1
-                    return key
-            time.sleep(0.5)
-        return None
+        """Kompatibilitas lama: TIDAK rotate lagi. Tanpa nama akun
+        tidak ada key yang boleh dipinjam; pakai acquire_key_akun."""
+        return ""
 
     def release_key(self, api_key):
         if not api_key:
@@ -1933,24 +1980,34 @@ class Engine:
             self.key_load[kid] = max(0, self.key_load.get(kid, 1) - 1)
 
     def acquire_key_akun(self, nama, stop=None, exclude=None):
-        """Key untuk akun ini; session idle yang masih hidup pakai
-        reservasi yang sama (tidak makan slot baru). Reservasi key
-        kredit habis/exclude dilepas, rotate ke key berikutnya."""
-        exclude = set(exclude or ())
+        """API key TETAP akun ini. Tidak rotate ke key lain.
+
+        Reservasi slot dihitung sekali per akun selama session
+        tetapnya hidup (standby tetap makan 1 dari 5 slot key).
+        Return "" bila belum terikat/semua key penuh 5 akun/key
+        terikat kredit habis — Egi perlu tambah/ganti key."""
+        a = self.store.find(nama)
+        if a is None:
+            return ""
+        with self.store.lock:
+            key = self.ikat_akun_key(
+                a, paksa_baru=bool(a.get("kernel_key_id")
+                                   and not self._key_terikat(a)))
+            if key:
+                self.store.save()
+        if not key or kernel_key_id(key) in self._key_habis:
+            return ""
         with self.key_lock:
-            lama = self._key_reservasi.get(nama)
-            lama_habis = lama and kernel_key_id(lama) in self._key_habis
-        if lama and lama in kernel_keys(self.store.settings) \
-                and not lama_habis \
-                and kernel_key_id(lama) not in exclude:
-            return lama
-        if lama:
-            self._lepas_session_akun(nama)
-        api_key = self.acquire_key(stop, exclude)
-        if api_key:
-            with self.key_lock:
-                self._key_reservasi[nama] = api_key
-        return api_key
+            if self._key_reservasi.get(nama) != key:
+                lama = self._key_reservasi.get(nama)
+                if lama:
+                    kid_lama = kernel_key_id(lama)
+                    self.key_load[kid_lama] = max(
+                        0, self.key_load.get(kid_lama, 1) - 1)
+                self._key_reservasi[nama] = key
+                kid = kernel_key_id(key)
+                self.key_load[kid] = self.key_load.get(kid, 0) + 1
+        return key
 
     def _lepas_reservasi(self, nama):
         with self.key_lock:
@@ -1962,20 +2019,34 @@ class Engine:
         return {"on_session_release": lambda: self._lepas_reservasi(nama)}
 
     def _selesai_kernel(self, nama, hasil):
-        """Session tidak hidup lagi = reservasi slot dilepas.
-        (Callback pool biasanya sudah melepas; ini pengaman mock/
-        jalur tanpa pool.)"""
-        if not (hasil or {}).get("session_alive"):
+        """Reservasi hanya lepas kalau session benar-benar dihapus.
+        Session standby tetap memegang slot key-nya."""
+        if (hasil or {}).get("session_deleted"):
             self._lepas_reservasi(nama)
 
     def _lepas_session_akun(self, nama, paksa=False):
-        """Hapus session browser + bebaskan slot key sekarang."""
+        """HAPUS session browser + bebaskan slot key sekarang.
+        Hanya untuk hapus akun/ganti IP/key berubah/session mati,
+        BUKAN tiap tugas/STOP/istirahat."""
         try:
             import kernel_browser
-            kernel_browser.release_pooled(nama, paksa=paksa)
+            kernel_browser.release_pooled(nama, paksa=True)
         except Exception:
             pass
+        a = self.store.find(nama)
+        if a is not None:
+            a["kernel_session_id"] = ""
+            a["kernel_last_session_id"] = ""
         self._lepas_reservasi(nama)
+
+    def _putus_session_akun(self, nama):
+        """Putus CDP saja: browser masuk standby, session tetap
+        sama untuk tugas berikutnya, slot key tetap terpegang."""
+        try:
+            import kernel_browser
+            kernel_browser.disconnect_pooled(nama)
+        except Exception:
+            pass
 
     def _tandai_key(self, api_key, kind):
         if not api_key:
@@ -1988,54 +2059,36 @@ class Engine:
                 self._key_penuh_until[kid] = time.time() + 60
 
     def _kernel_rotate(self, nama, a, fn, stop=None):
-        """Jalankan fn(api_key) untuk tugas yang SAMA. Key penuh
-        (browser bersamaan) / kredit habis sebelum klik = tandai key itu,
-        lepas session+reservasi, rotate key berikutnya, ulangi fn
-        tugas sama — tidak skip, tidak blokir tugas, pending tetap.
-        Return (hasil, api_key_terakhir)."""
-        dicoba = set()
-        while True:
-            api_key = self.acquire_key_akun(nama, stop, dicoba)
-            if api_key is None:
-                return ({"status": "key_habis", "key_habis": "penuh",
-                         "info": "STOP saat menunggu key Kernel",
-                         "clicked": False, "attempts": 0,
-                         "sessions_created": 0, "session_alive": False},
-                        "")
-            if not api_key:
-                return ({"status": "key_habis", "key_habis": "kredit",
-                         "info": "semua API key Kernel kredit habis / "
-                                 "belum diisi — tambah key di Setting, "
-                                 "tugas ini tidak di-skip",
-                         "clicked": False, "attempts": 0,
-                         "sessions_created": 0, "session_alive": False},
-                        "")
-            hasil = fn(api_key)
-            self._selesai_kernel(nama, hasil)
-            self._catat_kernel(a, hasil, api_key)
-            if hasil.get("status") != "key_habis" \
-                    or hasil.get("clicked"):
-                return hasil, api_key
+        """Nama lama dipertahankan, perilaku BARU: TANPA rotate.
+
+        Jalankan fn hanya dengan API key tetap akun ini. Key
+        penuh/kredit habis = berhenti di key itu, tugas tidak
+        di-skip/diblokir, Egi tambah/ganti key di Setting.
+        Return (hasil, api_key)."""
+        api_key = self.acquire_key_akun(nama, stop)
+        if not api_key:
+            return ({"status": "key_habis", "key_habis": "kredit",
+                     "info": "akun belum terikat API key Kernel / "
+                             "semua key sudah 5 akun / key terikat "
+                             "kredit habis — tambah API key baru di "
+                             "Setting, tugas tidak di-skip",
+                     "clicked": False, "attempts": 0,
+                     "sessions_created": 0, "session_alive": False},
+                    "")
+        hasil = fn(api_key)
+        self._selesai_kernel(nama, hasil)
+        self._catat_kernel(a, hasil, api_key)
+        if hasil.get("status") == "key_habis" \
+                and not hasil.get("clicked"):
             kind = hasil.get("key_habis") or "penuh"
-            dicoba.add(kernel_key_id(api_key))
             self._tandai_key(api_key, kind)
-            self._lepas_session_akun(nama)
-            sisa = [k for k in kernel_keys(self.store.settings)
-                    if kernel_key_id(k) not in dicoba
-                    and kernel_key_id(k) not in self._key_habis]
             self.store.log(
-                f"[{nama}] API key Kernel "
-                f"{'kredit habis' if kind == 'kredit' else 'penuh (browser bersamaan)'}, "
-                f"rotate otomatis ke key berikutnya, lanjut tugas "
-                f"yang sama (tidak skip)."
-                if sisa else
-                f"[{nama}] API key Kernel "
-                f"{'kredit habis' if kind == 'kredit' else 'penuh (browser bersamaan)'} "
-                f"dan tidak ada key lain — tambah key di Setting, "
-                f"tugas tidak di-skip/diblokir.",
+                f"[{nama}] API key tetap akun ini "
+                f"{'kredit habis' if kind == 'kredit' else 'penuh'} — "
+                "tidak rotate ke key lain, tambah/ganti key di "
+                "Setting; tugas tidak di-skip/diblokir.",
                 "error", nama)
-            if not sisa:
-                return hasil, api_key
+        return hasil, api_key
 
     def _auto_start(self):
         if kernel_keys(self.store.settings):
@@ -2050,6 +2103,7 @@ class Engine:
         self.store.settings = dict(DEFAULT_SETTINGS)
         self.store.settings["migrasi_proxy_opsional"] = True
         self.store.settings["migrasi_session_reuse"] = True
+        self.store.settings["migrasi_kernel_tetap"] = True
         self.store.settings.update(rahasia)
         self.store.settings["kernel_wallet_last"] = wallet
         self.store.settings["kernel_wallet_baseline"] = baseline
@@ -2085,6 +2139,8 @@ class Engine:
         return hasil.get("message") or hasil.get("status") or "WD diproses."
 
     def hapus_semua(self):
+        for a in list(self.store.accounts):
+            self._lepas_session_akun(a["nama"], paksa=True)
         self.stop_all()
         with self.lock:
             self.desired.clear()
@@ -2159,7 +2215,7 @@ class Engine:
             ev = self.running.pop(nama, None)
         if ev:
             ev.set()
-            self._lepas_session_akun(nama)
+            self._putus_session_akun(nama)
             a = self.store.find(nama) or {}
             if a.get("logout_parked") or a.get("sesi_mati"):
                 self._set_status(nama, "LOGOUT",
@@ -2170,7 +2226,7 @@ class Engine:
                                  a.get("suspend_info") or "")
             else:
                 self._set_status(nama, "berhenti", "STOP dari dashboard")
-            return f"[{nama}] STOP (session Kernel idle dilepas)."
+            return f"[{nama}] STOP (session Kernel tetap standby, tidak dihapus)."
         return f"[{nama}] memang tidak jalan."
 
     def start_all(self):
@@ -2221,8 +2277,9 @@ class Engine:
         if istirahat_proxy(a):
             a["rest_until"] = 0
             a["rest_info"] = ""
+        self._lepas_session_akun(nama, paksa=True)
         self.store.save()
-        self.store.log(f"[{nama}] GANTI IP proxy (salt baru).", "sistem", nama)
+        self.store.log(f"[{nama}] GANTI IP proxy (salt baru, session lama dihapus).", "sistem", nama)
         return f"[{nama}] IP proxy diganti, berlaku aksi berikutnya."
 
     def cek(self):
@@ -2233,13 +2290,26 @@ class Engine:
                 f"saldo ${st['saldo']:.4f}.")
 
     # ----- tambah / hapus / parkir -----
-    def add_account(self, nama, pr_cookie_text, sessionid, kernel_profile_id="", ua="", ig_cookie_text=""):
+    def add_account(self, nama, pr_cookie_text, sessionid, kernel_profile_id="", ua="", ig_cookie_text="", wajib_kernel=False, ensure_kernel=False):
         nama = str(nama or "").strip().lstrip("@")
         if not re.match(r"^[A-Za-z0-9._]{1,30}$", nama):
             raise ValueError("username IG tidak valid")
         with self.store.lock:
             a = self.store.find(nama)
             baru = a is None
+            # Ikatan key dicek SEBELUM akun dibuat/diubah: maks
+            # 5 akun/key, penuh = minta API key baru, tidak
+            # diam-diam memakai key lain di luar ikatan.
+            calon_key = ""
+            if a is not None and self._key_terikat(a):
+                calon_key = self._key_terikat(a)
+            else:
+                calon_key = self._pilih_key_baru(nama)
+            if wajib_kernel and not calon_key:
+                raise ValueError(
+                    "API key Kernel penuh: semua key sudah terikat "
+                    "5 akun — tambah API key baru di Setting dulu, "
+                    "akun belum ditambah")
             if baru:
                 a = new_account(nama)
                 a["ua"] = self.store.settings.get("ua") or UA_DEFAULT
@@ -2299,6 +2369,26 @@ class Engine:
                 a["suspend_info"] = ""
                 a["rest_until"] = 0
                 clear_pending_lama(a)
+            if calon_key and not self._key_terikat(a):
+                a["kernel_key_id"] = kernel_key_id(calon_key)
+                a["kernel_session_id"] = ""
+                a["kernel_profile_ready"] = False
+            if ensure_kernel and calon_key and not a.get(
+                    "kernel_profile_ready"):
+                # Impor/buat profile Kernel SEKALIGUS saat tambah
+                # akun, di org API key tetapnya.
+                try:
+                    import kernel_browser
+                    kernel_browser.ensure_profile(calon_key, a)
+                    a["kernel_profile_id"] = kernel_profile_name(a)
+                    a["kernel_profile_ready"] = True
+                except Exception as e:
+                    if baru:
+                        self.store.accounts.remove(a)
+                    raise ValueError(
+                        "profile Kernel gagal dibuat di API key "
+                        f"tetap akun ini: {e} — cek/tambah API key "
+                        "baru di Setting")
             self.store.save()
         self.store.log(f"[{nama}] akun {'ditambah' if baru else 'diperbarui'}"
                        f" ({account_state(a)})", "sistem", nama)
@@ -2306,6 +2396,7 @@ class Engine:
 
     def delete_account(self, nama):
         self.stop(nama)
+        self._lepas_session_akun(nama, paksa=True)
         with self.store.lock:
             self.store.accounts = [a for a in self.store.accounts
                                    if a["nama"] != nama]
@@ -2445,7 +2536,7 @@ class Engine:
                     self.store.settings["paralel"] = min(
                         5, clamp_paralel(
                             self.store.settings.get("paralel")))
-                    self.store.settings["reuse_session_detik"] = 0
+                    self.store.settings["reuse_session_detik"] = 259200
                 self.pr.settings = self.store.settings
                 err_proxy = proxy_format_error(self.store.settings)
                 if err_proxy:
@@ -2542,9 +2633,31 @@ class Engine:
             if not self.store.settings.get("proxy_on"):
                 for a in self.store.accounts:
                     bersihkan_sisa_proxy(a)
+            terikat, belum = self.ikat_semua_akun()
             self.store.save()
+        # Buat/impor profile Kernel sekaligus untuk akun terikat
+        # yang belum siap; gagal dicatat, akun tetap masuk dan
+        # profile dibuat lagi saat session pertama.
+        gagal_profile = 0
+        for a in list(self.store.accounts):
+            key = self._key_terikat(a)
+            if key and not a.get("kernel_profile_ready"):
+                try:
+                    import kernel_browser
+                    kernel_browser.ensure_profile(key, a)
+                    a["kernel_profile_id"] = kernel_profile_name(a)
+                    a["kernel_profile_ready"] = True
+                except Exception:
+                    gagal_profile += 1
+        self.store.save()
         self.refresh_semaphore()
-        self.store.log(f"Import selesai: {baru} baru, {ganti} diganti.")
+        self.store.log(
+            f"Import selesai: {baru} baru, {ganti} diganti, "
+            f"{terikat} terikat API key (maks 5/key)"
+            + (f", {belum} belum terikat — tambah API key baru"
+               if belum else "")
+            + (f", {gagal_profile} profile Kernel gagal dibuat"
+               if gagal_profile else "") + ".")
         return baru, ganti
 
     # ----- auto WD -----
@@ -2784,7 +2897,7 @@ class Engine:
 
     def _catat_kernel(self, a, hasil, api_key=""):
         if hasil.get("proxy_salt") is not None:
-            # Retry splash/proxy = session baru, IP rotate berganti
+            # Retry splash/proxy = session tetap sama
             # kernel_browser): simpan supaya aksi berikutnya tidak
             # balik ke IP lambat yang sama, cek proxy ikut segar.
             try:
@@ -2818,8 +2931,14 @@ class Engine:
             # sesi berikutnya jangan reinject sessionid/full cookie.
             a.setdefault("ig_cookie_profiles", {})[
                 str(marker["profile"])] = str(marker["fingerprint"])
-        if hasil.get("session_id"):
-            a["kernel_last_session_id"] = str(hasil["session_id"])[:80]
+        if hasil.get("session_deleted"):
+            a["kernel_session_id"] = ""
+            a["kernel_last_session_id"] = ""
+        elif hasil.get("session_id"):
+            a["kernel_session_id"] = str(hasil["session_id"])[:80]
+            a["kernel_last_session_id"] = a["kernel_session_id"]
+            if api_key:
+                a["kernel_key_id"] = kernel_key_id(api_key)
         # Session idle dipakai ulang bukan session baru: hitung
         # hanya yang benar-benar dibuat (sessions_created).
         a["kernel_sessions"] = int(a.get("kernel_sessions") or 0) + int(
@@ -2862,11 +2981,11 @@ class Engine:
                 ev = self.running.pop(nama, None)
             if ev:
                 ev.set()
-            self._lepas_session_akun(nama, paksa=True)
+            self._putus_session_akun(nama)
             self._set_status(nama, "SUSPEND",
                              a["suspend_info"] or "suspend/challenge")
             self.store.log(f"[{nama}] SUSPEND/challenge, langsung "
-                           "pindah tab Suspend + STOP total, session browser dihapus slot bebas. "
+                           "pindah tab Suspend + STOP total, session tetap standby. "
                            "Recheck manual saja.", "suspend", nama)
         elif hasil == "rate_limit":
             a["rest_until"] = now + 6 * 3600
@@ -2894,11 +3013,11 @@ class Engine:
                 ev = self.running.pop(nama, None)
             if ev:
                 ev.set()
-            self._lepas_session_akun(nama, paksa=True)
+            self._putus_session_akun(nama)
             self._set_status(nama, "LOGOUT",
                              a["logout_info"])
             self.store.log(f"[{nama}] LOGOUT (halaman login IG), "
-                           "langsung pindah tab STOP/LOGOUT + STOP total, session browser dihapus slot bebas. "
+                           "langsung pindah tab STOP/LOGOUT + STOP total, session tetap standby. "
                            "Perbaiki sessionid di tab itu.",
                            "logout", nama)
         elif hasil == "proxy_failed" and not self.store.settings.get("proxy_on"):
@@ -2917,16 +3036,16 @@ class Engine:
                                   a["proxy_until"])
             a["rest_info"] = ("proxy gagal sesudah retry ganti IP, "
                               f"jeda {PROXY_JEDA_DETIK // 60} menit; "
-                              "retry berikutnya IP rotate baru")
+                              "retry berikutnya session tetap sama")
             self.store.log(
                 f"[{nama}] PROXY GAGAL, akun dijeda "
                 f"{PROXY_JEDA_DETIK // 60} menit (Ganti IP).",
                 "error", nama)
         if hasil in ("feedback", "rate_limit", "please_wait", "login",
                      "proxy_failed"):
-            # Istirahat panjang: session idle dilepas sekarang,
-            # tidak bakar kredit nunggu cooldown.
-            self._lepas_session_akun(nama)
+            # Istirahat panjang: CDP diputus, browser standby
+            # tidak ditagih, session tetap sama sesudahnya.
+            self._putus_session_akun(nama)
         self.store.save()
 
     def _worker(self, a, stop, delay=0):
@@ -3002,7 +3121,6 @@ class Engine:
                 state, tunggu = cap_wait(a.get("history"), now,
                                          s["max_jam"], s["max_hari"])
                 if state != "ok":
-                    self._lepas_session_akun(nama)
                     if not self._sleep_countdown(
                             nama, f"cap {state}",
                             f"{s['max_jam']}/jam {s['max_hari']}/hari penuh",
@@ -3019,6 +3137,21 @@ class Engine:
                             f"jeda {s['jeda_menit']} menit / aman "
                             f"{s.get('jeda_aman_detik')} detik",
                             min(60, jeda), stop):
+                        break
+                    continue
+                # Kuota token-bucket screenshot: gerbang sebelum
+                # ambil tugas. Jenis semua dihitung biaya Follow;
+                # Like wajib saldo >= minimal kuota Like.
+                aksi_kuota = "like" if s.get("jenis_tugas") == "like" \
+                    else "follow"
+                cukup, tunggu_kuota = kuota_cukup(a, s, aksi_kuota, now)
+                if not cukup:
+                    if not self._sleep_countdown(
+                            nama, "kuota",
+                            f"kuota {kuota_sekarang(a, s, now):.2f}/"
+                            f"{float(s.get('kuota_maks') or 3):g}, "
+                            f"refill {float(s.get('kuota_refill_per_jam') or 25):g}/jam",
+                            min(300, tunggu_kuota), stop):
                         break
                     continue
                 # Istirahat 429/circuit akun INI saja, dicek di
@@ -3039,7 +3172,7 @@ class Engine:
                             nama, "nunggu", info, kosong, stop):
                         break
         finally:
-            self._lepas_session_akun(nama)
+            self._putus_session_akun(nama)
             with self.lock:
                 if self.running.get(nama) is stop:
                     del self.running[nama]
@@ -3067,73 +3200,6 @@ class Engine:
             if nama not in self.desired or nama in self.running:
                 return
         self.start(nama)
-
-    # ----- unfollow terjadwal (default MATI, belum terbukti live) -----
-    def _unfollow_loop(self):
-        while True:
-            time.sleep(60)
-            try:
-                s = self.store.settings
-                if not s.get("unfollow_aktif"):
-                    continue
-                now = time.time()
-                hari = hari_key(now, s.get("offset_timezone_jam", 7))
-                if jam_lokal(now, s.get("offset_timezone_jam", 7)) != \
-                        int(s.get("unfollow_jam") or 23):
-                    continue
-                if self._unfollow_hari == hari:
-                    continue
-                self._unfollow_hari = hari
-                self._unfollow_jalankan(now)
-            except Exception as e:
-                self.store.log(f"Unfollow terjadwal error: {e}", "error")
-
-    def _unfollow_jalankan(self, now=None):
-        import random as _random
-        import kernel_browser
-        s = self.store.settings
-        mulai = time.time()
-        batas = mulai + int(s.get("unfollow_durasi_menit") or 30) * 60
-        per_gelombang = int(s.get("unfollow_per_gelombang") or 20)
-        dilakukan = 0
-        for a in list(self.store.accounts):
-            if time.time() > batas:
-                break
-            if account_tab(a) != "akun" or a.get("sesi_mati") \
-                    or a.get("logout_parked"):
-                continue
-            for target in pilih_unfollow(a, s, now):
-                if time.time() > batas:
-                    break
-                hasil, api_key = self._kernel_rotate(
-                    a["nama"], a, lambda k, t=target: kernel_browser.do_action(
-                        k, a, s, "unfollow", t,
-                        _deps=self._deps_kernel(a["nama"])))
-                if hasil["status"] == "ok":
-                    a["followed"] = [f for f in a.get("followed") or []
-                                     if f.get("target") != target]
-                    self.store.save()
-                    self.store.log(f"[{a['nama']}] unfollow {target} OK.",
-                                   "sukses", a["nama"])
-                else:
-                    self._parkir(a, hasil["status"],
-                                 hasil.get("info") or "")
-                    self.store.log(
-                        f"[{a['nama']}] unfollow {target}: "
-                        f"{hasil['status']} {hasil.get('info')}",
-                        "error", a["nama"])
-                    break
-                dilakukan += 1
-                if dilakukan % per_gelombang == 0:
-                    time.sleep(int(s.get(
-                        "unfollow_jeda_gelombang_detik") or 0))
-                else:
-                    time.sleep(_random.randint(
-                        int(s.get("unfollow_jeda_min_detik") or 45),
-                        int(s.get("unfollow_jeda_max_detik") or 80)))
-        self.store.log(f"Unfollow terjadwal selesai: {dilakukan} aksi.",
-                       "sistem")
-        return dilakukan
 
     # ----- pacing POST global + backoff per akun + proxy health --
     def _pace_global(self, a=None, kind="post"):
@@ -3369,18 +3435,7 @@ class Engine:
                              "menunggu slot paralel")
         self._pace_stop[threading.get_ident()] = stop
         try:
-            hasil = self._satu_tugas_isi(a, stop)
-            if not _session_idle_info(a["nama"]):
-                # Browser Kernel dihapus sesudah tiap tugas (reuse
-                # mati), jadi reservasi slot key WAJIB dilepas di
-                # semua jalur pulang — termasuk True (proxy gagal,
-                # backoff 429, cooldown, parkir, STOP). Dulu hanya
-                # jalur False yang melepas: reservasi menumpuk per
-                # akun, key_load menghitung akun yang tidak jalan,
-                # dan key terlihat penuh padahal browsernya sudah
-                # tidak ada (27 Des: 14 akun, 4 key, tetap penuh).
-                self._lepas_reservasi(a["nama"])
-            return hasil
+            return self._satu_tugas_isi(a, stop)
         finally:
             self._pace_stop.pop(threading.get_ident(), None)
             sem.release()
@@ -3397,9 +3452,9 @@ class Engine:
         # Proxy nyala wajib sehat sebelum claim: gagal = jeda akun,
         # tugas tidak di-claim, Kernel session tidak dibuat.
         # Proxy mati: _proxy_sehat True, langsung ambil tugas.
-        # Slot key diambil SEBELUM fetch/claim: browser/key penuh
-        # = rotate key lain / tunggu di sini, tugas belum di-claim
-        # jadi tidak ada tugas ke-skip/expired gara-gara key penuh.
+        # API key TETAP akun dicek SEBELUM fetch/claim: belum
+        # terikat/key penuh 5 akun = berhenti minta key baru,
+        # tugas belum di-claim jadi tidak ke-skip/expired.
         api_key_awal = self.acquire_key_akun(nama, stop)
         if api_key_awal is None:
             return True
@@ -3619,6 +3674,11 @@ class Engine:
                 "session_idle": _session_idle_info(a["nama"]),
                 "kernel_last_session_id": a.get(
                     "kernel_last_session_id") or "",
+                "kernel_key_terikat": bool(a.get("kernel_key_id")),
+                "kernel_key_slot": next(
+                    (i + 1 for i, k in enumerate(kernel_keys(
+                        self.store.settings))
+                     if kernel_key_id(k) == a.get("kernel_key_id")), 0),
                 "kernel_credits": round(float(a.get("kernel_credits") or 0), 4),
                 "kernel_last_info": a.get("kernel_last_info") or "",
                 "pending_uncertain": bool(
@@ -3677,7 +3737,6 @@ class Engine:
             # Tidak ada jeda global lagi: backoff 429/circuit
             # per akun, tampil sebagai countdown di kartu akunnya.
             "surfing_aktif": bool(self.store.settings.get("surfing_aktif")),
-            "unfollow_aktif": bool(self.store.settings.get("unfollow_aktif")),
         }
         return {"settings": public_settings(self.store.settings),
                 "stats": stats, "accounts": akun,

@@ -128,8 +128,9 @@ def test_release_selalu():
         _deps={"create_session": create, "release_session": release,
                "connect": lambda s: FakeBrowser(),
                "sleep": lambda s: None})
-    cek("release terpanggil di tiap percobaan timeout goto (3x)",
-        dilepas == ["sess-dummy"] * 3 and hasil["status"] == "timeout")
+    cek("timeout goto TIDAK hapus session tetap (retry session sama)",
+        dilepas == [] and hasil["status"] == "timeout"
+        and hasil["sessions_created"] == 1)
 
     # error create session: tidak ada session, release tidak dipanggil
     dilepas.clear()
@@ -199,7 +200,7 @@ def test_cap_gap():
     cek("clean_settings cap bebas 25/999, 0 tetap, negatif->0",
         (s25["max_jam"], s25["max_hari"]) == (25, 999)
         and (s0["max_jam"], s0["max_hari"]) == (0, 0)
-        and sneg["max_jam"] == 0 and sneg["max_hari"] == 240)
+        and sneg["max_jam"] == 0 and sneg["max_hari"] == 0)
     cek("clean_settings setting lama cap 25 tidak di-clamp",
         eng.clean_settings({}, {"max_jam": 25,
                                 "max_hari": 999})["max_jam"] == 25)
@@ -321,7 +322,8 @@ def test_payload_profile_proxy():
         set(body2) == {"headless", "timeout_seconds",
                        "standby_idle_timeout_seconds", "profile",
                        "proxy"}
-        and body2["timeout_seconds"] == 300
+        and body2["timeout_seconds"] == 259200
+        and body2["standby_idle_timeout_seconds"] == 120
         and body2["proxy"] == {"id": "px1"})
     cek("normalize sessionid label/kutip/cookie lain",
         eng.normalize_sessionid(' sessionid="123%3Aabc"; csrftoken=x ')
@@ -382,8 +384,7 @@ def test_clean_settings():
         "mode_akun": "bergantian", "jenis_tugas": "like",
         "pr_login_timeout_ms": 999999, "tunggu_follow_ms": 5,
         "retry_tugas": 99, "paralel": 50, "pr_base_url": "http://jahat",
-        "kuota_refill_per_jam": 10, "batas_log": 10,
-        "unfollow_jeda_min_detik": 80, "unfollow_jeda_max_detik": 45,
+        "kuota_refill_per_jam": 25, "batas_log": 10,
         "kernel_api_key": "tidak-boleh-lewat-sini"})
     cek("mode/jenis valid diterima",
         s["mode_akun"] == "bergantian" and s["jenis_tugas"] == "like")
@@ -394,8 +395,6 @@ def test_clean_settings():
     cek("URL pr.social non-https ditolak, tetap bawaan",
         s["pr_base_url"] == "https://pr.social")
     cek("batas log minimum 100", s["batas_log"] == 100)
-    cek("jeda unfollow maks >= min",
-        s["unfollow_jeda_max_detik"] >= s["unfollow_jeda_min_detik"])
     cek("secret tidak lewat clean_settings",
         s["kernel_api_key"] == "")
     cek("paralel efektif mode bergantian = 1",
@@ -472,18 +471,6 @@ def test_istirahat_dan_earn():
         abs(a["earn_today"] - 0.04) < 1e-9)
 
 
-def test_unfollow_whitelist():
-    now = 2_000_000
-    a = eng.new_account("akun_contoh")
-    a["followed"] = [
-        {"target": "lama_ok", "time": now - 90000},
-        {"target": "baru", "time": now - 3600},
-        {"target": "putih", "time": now - 90000}]
-    s = dict(eng.DEFAULT_SETTINGS, unfollow_whitelist="putih, lain")
-    cek("unfollow hanya >24 jam + bukan whitelist",
-        eng.pilih_unfollow(a, s, now) == ["lama_ok"])
-
-
 def test_batas_log_dan_mode_satu():
     e, store = buat_engine()
     store.settings["batas_log"] = 100
@@ -525,7 +512,7 @@ def test_batal_macet_dan_reset_setting():
     store.settings["max_jam"] = 99
     e.reset_settings()
     cek("reset setting ke bawaan, API key tetap",
-        store.settings["max_jam"] == 10
+        store.settings["max_jam"] == 25
         and store.settings["paralel"] == 5
         and store.settings["stagger_detik"] == 15
         and store.settings["proxy_on"] is False
@@ -569,13 +556,17 @@ def test_adaptasi_50_akun():
     store = eng.Store(tempfile.mkdtemp())
     store.settings["kernel_api_keys"] = keys
     e = eng.Engine(store, wd_loop=False)
-    diambil = [e.acquire_key() for _ in range(25)]
+    for i in range(25):
+        a25 = eng.new_account(f"akun25_{i}")
+        store.accounts.append(a25)
+    terikat, belum = e.ikat_semua_akun()
     from collections import Counter
-    cek("25 browser tersebar maks 5/key (plan Free)",
-        Counter(diambil) == Counter({k: 5 for k in keys}))
-    for k in diambil:
-        e.release_key(k)
-    cek("key dilepas semua", all(v == 0 for v in e.key_load.values()))
+    ikatan = Counter(a["kernel_key_id"] for a in store.accounts)
+    cek("25 akun terikat tetap maks 5/key, tanpa rotate",
+        (terikat, belum) == (25, 0)
+        and sorted(ikatan.values()) == [5, 5, 5, 5, 5]
+        and e.acquire_key() == "")
+    store.accounts.clear()
     # import backup panel lama: username + camelCase + password
     lama = _json.dumps([{"username": "akunlama", "cookieToken": "t",
                          "cookieKd": "kd", "sessionid": "123:abc"}])
@@ -871,13 +862,28 @@ def test_fix_egi_proxy_dan_pacing():
         d["paralel"] == 5 and d["kernel_per_key"] == 5 and d["stagger_detik"] == 15
         and d["proxy_on"] is False
         and d["pacing_global_detik"] == 4
-        and d["max_jam"] == 10 and d["jeda_menit"] == 2
-        and d["reuse_session_detik"] == 0
+        and d["max_jam"] == 25 and d["max_hari"] == 0
+        and d["jeda_menit"] == 2
+        and d["reuse_session_detik"] == 259200
+        and d["idle_session_detik"] == 120
+        and d["tunggu_follow_ms"] == 20000
+        and d["tunggu_like_ms"] == 20000
+        and d["retry_tugas"] == 1 and d["hemat_media"] is True
+        and d["kuota_refill_per_jam"] == 25
+        and d["kuota_maks"] == 3 and d["kuota_follow"] == 1
+        and d["kuota_like"] == 0.5 and d["kuota_min_like"] == 2
+        and d["tahan_tugas_detik"] == 60
+        and d["jeda_aman_detik"] == 10
+        and d["jeda_lapor_detik"] == 3
+        and d["batas_cek_status"] == 3
+        and d["jeda_lanjut_detik"] == 15
+        and d["istirahat_action_block_jam"] == 24
         and d["tahan_tugas_detik"] == 60
         and d["jeda_cek_kosong_detik"] == 60
-        and d["retry_tugas"] == 2 and d["klik_timeout_ms"] == 15000
-        and d["auto_start"] is False and d["kuota_aktif"] is False
-        and d["unfollow_aktif"] is False and d["surfing_aktif"] is False)
+        and d["klik_timeout_ms"] == 15000
+        and d["auto_start"] is False and d["kuota_aktif"] is True
+        and "unfollow_aktif" not in d
+        and d["surfing_aktif"] is False)
     # setting live lama proxy nyala/stagger2: migrasi sekali ke
     # proxy mati + stagger15 (keputusan Egi), paralel50 tetap
     tmp = tempfile.mkdtemp()
@@ -889,15 +895,19 @@ def test_fix_egi_proxy_dan_pacing():
     st0.settings.pop("migrasi_proxy_opsional", None)
     st0.settings.pop("migrasi_session_reuse", None)
     st0.settings.pop("migrasi_pacing_pr", None)
+    st0.settings.pop("migrasi_kernel_tetap", None)
     st0.save()
     st1 = eng.Store(tmp)
-    cek("migrasi lama: proxy mati stagger15 jeda2 reuse0 cap25/999 utuh",
+    cek("migrasi lama: proxy mati stagger15 jeda2 session tetap cap screenshot",
         st1.settings["paralel"] == 50
         and st1.settings["stagger_detik"] == 15
         and st1.settings["jeda_menit"] == 2
-        and st1.settings["reuse_session_detik"] == 0
+        and st1.settings["reuse_session_detik"] == 259200
+        and st1.settings["idle_session_detik"] == 120
         and st1.settings["max_jam"] == 25
-        and st1.settings["max_hari"] == 999
+        and st1.settings["max_hari"] == 0
+        and st1.settings["kuota_aktif"] is True
+        and st1.settings["kuota_refill_per_jam"] == 25
         and st1.settings["proxy_on"] is False
         and st1.settings["pacing_global_detik"] == 4
         and not any("di-clamp" in e["text"] for e in st1.events))
@@ -1243,10 +1253,14 @@ def test_pacing_pr_anti_too_many():
     e, store = buat_engine()
     store.settings["kernel_api_key"] = ""
     store.settings["kernel_api_keys"] = ["k1", "k2", "k3"]
+    for i in range(16):
+        store.accounts.append(eng.new_account(f"akun{i}"))
     keys = [e.acquire_key_akun(f"akun{i}") for i in range(15)]
     from collections import Counter
-    cek("rotate key maks 5 browser/key plan Free (15 akun 3 key)",
-        sorted(Counter(keys).values()) == [5, 5, 5])
+    cek("ikatan tetap maks 5 akun/key (15 akun 3 key), ke-16 minta key baru",
+        sorted(Counter(keys).values()) == [5, 5, 5]
+        and e.acquire_key_akun("akun15") == ""
+        and e.acquire_key_akun("akun0") == keys[0])
 
 
 def test_stagger_countdown_wake():
@@ -1318,8 +1332,8 @@ def test_stagger_countdown_wake():
 
 
 def test_splash_proxy_lambat_retry_ip_baru():
-    # Timeout goto/splash: tiap retry session baru IP rotate (salt naik),
-    # bukan IP lambat yang sama.
+    # Timeout goto/splash: retry session TETAP sama (salt/IP tidak
+    # diganti, tidak bikin session baru).
     akun = dict(AKUN, proxy_salt=0)
     salt_terlihat = []
     def attempt_timeout(api_key, account, settings, url, aksi, deps):
@@ -1332,9 +1346,9 @@ def test_splash_proxy_lambat_retry_ip_baru():
                          "follow", "target_contoh",
                          _deps={"attempt_once": attempt_timeout,
                                 "sleep": lambda x: None})
-    cek("splash timeout retry IP rotate tiap percobaan",
-        hasil["status"] == "ok" and salt_terlihat == [0, 1, 2]
-        and hasil["proxy_salt"] == 2 and akun["proxy_salt"] == 2)
+    cek("splash timeout retry session tetap sama, salt tidak naik",
+        hasil["status"] == "ok" and salt_terlihat == [0, 0, 0]
+        and hasil["proxy_salt"] == 0 and akun["proxy_salt"] == 0)
     # proxy_failed sebelum klik ikut retry IP baru, bukan langsung jeda
     akun = dict(AKUN, proxy_salt=5)
     salt_terlihat.clear()
@@ -1349,8 +1363,8 @@ def test_splash_proxy_lambat_retry_ip_baru():
                          "follow", "target_contoh",
                          _deps={"attempt_once": attempt_proxy,
                                 "sleep": lambda x: None})
-    cek("proxy_failed retry IP rotate sebelum jeda",
-        hasil["status"] == "ok" and salt_terlihat == [5, 6, 7])
+    cek("proxy_failed retry session tetap sama sebelum jeda",
+        hasil["status"] == "ok" and salt_terlihat == [5, 5, 5])
     # goto wait_until=commit timeout pendek; splash dipotong
     # T_SPLASH_MS, tidak nunggu full load/domcontentloaded.
     class LocKosong:
@@ -1550,31 +1564,31 @@ def test_session_reuse_idle_dan_suspend_stop_total():
                       _deps=deps)
     h2 = sb.do_action("k", akun, setting, "follow", "target_dua",
                       _deps=deps)
-    cek("Kernel: browser dihapus sesudah tiap tugas, slot bebas",
+    cek("Kernel: session tetap sama antar tugas, standby tidak dihapus",
         h1["status"] == h2["status"] == "ok"
-        and buat["n"] == 2
-        and lepas == ["sess-reuse-1", "sess-reuse-2"]
-        and not h1["session_alive"] and not h2["session_alive"]
-        and not h2["session_reused"]
-        and sb.pooled_info("akun_reuse") is None
-        and h1["credits_used"] == 0.01)
+        and buat["n"] == 1 and lepas == []
+        and h1["session_alive"] and h2["session_alive"]
+        and h2["session_reused"] and h2["sessions_created"] == 0
+        and sb.pooled_info("akun_reuse")["session_id"] == "sess-reuse-1"
+        and sb.pooled_info("akun_reuse")["standby"] is True)
     btn_follow.visible = True; btn_following.visible = False
     h3 = sb.do_action("k", akun, setting, "follow", "target_tiga",
                       _deps=deps)
-    cek("tugas berikutnya browser baru, profil sama",
-        h3["status"] == "ok" and buat["n"] == 3
-        and lepas[-1] == "sess-reuse-3")
-    sb.release_pooled("akun_reuse")
-    cek("STOP: tidak ada browser idle tertahan",
-        sb.pooled_info("akun_reuse") is None)
+    cek("tugas berikutnya session sama, tidak bikin baru",
+        h3["status"] == "ok" and buat["n"] == 1 and lepas == []
+        and h3["session_reused"])
+    sb.disconnect_pooled("akun_reuse")
+    cek("STOP: session tetap standby, tidak dihapus",
+        sb.pooled_info("akun_reuse") is not None and lepas == [])
     # SUSPEND: session tidak dipakai ulang, langsung dilepas.
     page.teks = "We suspended your account"
     h4 = sb.do_action("k", akun, setting, "follow", "target_empat",
                       _deps=deps)
-    cek("suspend: session langsung dilepas, tidak idle",
-        h4["status"] == "suspend" and not h4["session_alive"]
-        and lepas[-1] == "sess-reuse-4"
-        and sb.pooled_info("akun_reuse") is None)
+    cek("suspend: akun berhenti, session tetap standby tidak dihapus",
+        h4["status"] == "suspend" and h4["session_alive"]
+        and buat["n"] == 1 and lepas == []
+        and sb.pooled_info("akun_reuse") is not None)
+    sb.release_pooled("akun_reuse", paksa=True)
     page.teks = "profil target"
 
     # --- engine: SUSPEND langsung tab Suspend + STOP total ---
@@ -1678,7 +1692,7 @@ def test_login_stop_logout_stop_total():
     e.stop_all()
 
 
-def test_rotate_key_penuh_kredit_lanjut_tugas_sama():
+def test_key_tetap_tidak_rotate():
     import kernel_browser as sb
     cek("pesan kredit habis terdeteksi",
         sb._key_habis_pesan("Insufficient credits", 402) == "kredit"
@@ -1712,14 +1726,14 @@ def test_rotate_key_penuh_kredit_lanjut_tugas_sama():
                 "clicked": True, "attempts": 1,
                 "sessions_created": 1, "session_alive": False}
     hasil, dipakai = e._kernel_rotate("akun_rotate", a, fn)
-    cek("key kredit habis+penuh rotate, tugas sama lanjut sampai ok",
-        panggilan == ["k1", "k2", "k3"] and dipakai == "k3"
-        and hasil["status"] == "ok"
+    cek("key tetap kredit habis: TIDAK rotate, pending tetap",
+        panggilan == ["k1"] and dipakai == "k1"
+        and hasil["status"] == "key_habis"
         and a["pending"]["task_id"] == 7)
-    cek("key kredit habis ditandai skip berikutnya",
+    cek("key kredit habis ditandai, akun tidak pindah key",
         eng.kernel_key_id("k1") in e._key_habis
-        and e.acquire_key(exclude={eng.kernel_key_id("k2"),
-                                   eng.kernel_key_id("k3")}) == "")
+        and e.acquire_key_akun("akun_rotate") == ""
+        and a["kernel_key_id"] == eng.kernel_key_id("k1"))
     # Semua key habis: hasil key_habis, pending tidak dibuang.
     e2, store2 = buat_engine()
     store2.settings["kernel_api_keys"] = ["only"]
@@ -1739,14 +1753,17 @@ def test_rotate_key_penuh_kredit_lanjut_tugas_sama():
     e3, store3 = buat_engine()
     store3.settings["kernel_api_keys"] = ["ka", "kb"]
     store3.settings["kernel_api_key"] = "ka"
-    diambil = [e3.acquire_key() for _ in range(10)]
+    for i in range(10):
+        store3.accounts.append(eng.new_account(f"akun3_{i}"))
+    diambil = [e3.acquire_key_akun(f"akun3_{i}") for i in range(10)]
     from collections import Counter as _C
-    cek("10 browser tersebar rotate 2 key maks 5/key",
+    cek("10 akun terikat tetap 2 key maks 5/key",
         _C(diambil) == _C({"ka": 5, "kb": 5}))
     dash = pathlib.Path(__file__).with_name("dashboard.py").read_text()
-    cek("dashboard teks rotate otomatis lanjut tugas sama",
-        "rotate otomatis" in dash and "tidak skip" in dash)
-    # Suspend/logout: session browser dihapus, slot key bebas.
+    cek("dashboard teks ikatan tetap maks 5 akun/key, tanpa unfollow",
+        "maks 5 akun" in dash and "tidak rotate" in dash
+        and "unfollow" not in dash.lower())
+    # Suspend/logout: akun berhenti, session tetap standby.
     import kernel_browser as _sb
     for status, nama_akun in (("suspend", "akun_susp_slot"),
                               ("login", "akun_log_slot")):
@@ -1764,10 +1781,10 @@ def test_rotate_key_penuh_kredit_lanjut_tugas_sama():
             "release_fn": lambda k, sid: dilepas.append(sid) or 0.0,
             "on_release": lambda n=nama_akun: e4._lepas_reservasi(n)}
         e4._parkir(a4, status, "dummy")
-        cek(f"{status}: session browser dihapus + slot key bebas",
-            nama_akun not in _sb._POOL and dilepas == ["sess-slot"]
-            and nama_akun not in e4._key_reservasi
-            and e4.key_load.get(eng.kernel_key_id("ks"), 0) == 0)
+        cek(f"{status}: session tetap standby, slot key tetap terpegang",
+            nama_akun in _sb._POOL and dilepas == []
+            and nama_akun in e4._key_reservasi)
+        _sb._POOL.pop(nama_akun, None)
         e4.stop_all()
     e.stop_all(); e2.stop_all(); e3.stop_all()
 
@@ -1835,13 +1852,12 @@ def test_playwright_satu_thread_force_release():
         target=lambda: sb.release_pooled("akun_thread", paksa=True))
     t_c.start(); t_c.join()
     thread_sentuh = {tid for _, tid in sentuh}
-    cek("playwright thread khusus: browser dihapus tiap tugas",
+    cek("playwright thread khusus: session tetap, CDP putus, DELETE hanya force",
         hasil["a"]["status"] == hasil["b"]["status"] == "ok"
-        and not hasil["b"]["session_reused"]
-        and [a for a, _ in sentuh].count("close") == 2
-        and len({tid for _, tid in sentuh[:4]}) == 1
-        and len({tid for _, tid in sentuh[4:]}) == 1
-        and lepas == ["sess-thread", "sess-thread"]
+        and hasil["b"]["session_reused"]
+        and [a for a, _ in sentuh].count("close") >= 2
+        and len(thread_sentuh) == 1
+        and lepas == ["sess-thread"]
         and sb.pooled_info("akun_thread") is None)
 
 
@@ -1995,9 +2011,9 @@ def test_stuck_cek_tugas_blokir_akun_lain():
         "clicked": False}
     stop = threading.Event()
     try:
-        cek("tugas kosong return False + reservasi key dilepas",
+        cek("tugas kosong return False, ikatan key tetap terpegang",
             e._satu_tugas(a, stop) is False
-            and "akun_lama" not in e._key_reservasi
+            and "akun_lama" in e._key_reservasi
             and "0 tugas" in e.status["akun_lama"]["info"])
     finally:
         sb.do_pr_task_web = asli_w
@@ -2149,9 +2165,11 @@ def test_slot_key_tidak_bocor_dan_semaphore_tetap():
     e._satu_tugas_isi = lambda akun, stop: True
     cek("jalur True tetap pulang True",
         e._satu_tugas(a, threading.Event()) is True)
-    cek("reservasi dilepas sesudah jalur True (tidak bocor)",
-        "akun_bocor" not in e._key_reservasi
-        and sum(e.key_load.values()) == 0)
+    cek("reservasi slot tetap 1 untuk session standby (tidak bocor naik)",
+        e._key_reservasi.get("akun_bocor") == key
+        and sum(e.key_load.values()) == 1
+        and e.acquire_key_akun("akun_bocor") == key
+        and sum(e.key_load.values()) == 1)
 
 
 def test_tanpa_filter_left_sisa_target_reset_riwayat():
@@ -2498,6 +2516,100 @@ def test_web_pr_dan_anti_rebutan():
         sb._klik_teks = asli_klik
 
 
+def test_ikatan_key_dan_profile_saat_tambah():
+    e, store = buat_engine()
+    store.settings["kernel_api_key"] = ""
+    store.settings["kernel_api_keys"] = ["k1", "k2"]
+    dibuat = []
+    asli = sb.ensure_profile
+    sb.ensure_profile = lambda k, a: dibuat.append((k, a["nama"])) or "prof"
+    try:
+        for i in range(11):
+            try:
+                e.add_account(f"ikat{i}", '[{"name":"token","value":"t"},'
+                              '{"name":"kd","value":"k"}]', "123%3Adummy",
+                              wajib_kernel=True, ensure_kernel=True)
+            except ValueError as err:
+                cek("akun ke-11 ditolak: semua key penuh 5, minta key baru",
+                    i == 10 and "tambah API key baru" in str(err))
+    finally:
+        sb.ensure_profile = asli
+    from collections import Counter
+    hitung = Counter(a["kernel_key_id"] for a in store.accounts)
+    cek("tambah akun langsung profile Kernel + ikatan maks 5/key",
+        len(store.accounts) == 10 and len(dibuat) == 10
+        and sorted(hitung.values()) == [5, 5]
+        and all(a["kernel_profile_ready"] for a in store.accounts))
+    cek("tanpa unfollow di engine/browser/dashboard",
+        "unfollow" not in pathlib.Path(__file__).with_name(
+            "dashboard.py").read_text().lower()
+        and not hasattr(eng, "pilih_unfollow")
+        and not hasattr(sb, "_klik_unfollow"))
+
+
+def test_session_mati_baru_buat_ulang_dan_retrieve():
+    sb.release_all_pooled()
+    buat = {"n": 0}
+    lepas = []
+    btn = FakeBtn("Follow")
+    btn_ing = FakeBtn("Following", visible=False)
+    btn.on_click = lambda: (setattr(btn, "visible", False),
+                            setattr(btn_ing, "visible", True))
+    class PageR(FakeIGPage):
+        def goto(self, url, **kw):
+            self.url = url
+    page = PageR("profil target", tombol=[btn, btn_ing])
+
+    class Ctx(FakeContext):
+        pages = [page]
+
+    class Browser:
+        contexts = [Ctx()]
+        def close(self):
+            pass
+
+    def create(k, a, s):
+        buat["n"] += 1
+        return {"id": f"sess-baru-{buat['n']}", "websocketUrl": "ws://x",
+                "profileId": "prof", "_created": True}
+
+    def retrieve(k, sid, a=None):
+        return {"id": sid, "websocketUrl": "ws://x",
+                "profileId": "prof", "_created": False}
+
+    deps = {"create_session": create, "retrieve_session": retrieve,
+            "release_session": lambda k, sid: lepas.append(sid) or 0,
+            "connect": lambda s: Browser(), "sleep": lambda x: None}
+    akun = dict(AKUN, nama="akun_retrieve",
+                kernel_session_id="sess-standby-lama")
+    h = sb.do_action("k", akun, dict(SETTING, retry_tugas=0),
+                     "follow", "target_x", _deps=deps)
+    cek("restart panel: reconnect session standby lama, tidak bikin baru",
+        h["status"] == "ok" and buat["n"] == 0
+        and h["sessions_created"] == 0 and h["session_reused"]
+        and sb.pooled_info("akun_retrieve")["session_id"]
+        == "sess-standby-lama")
+    # Session terbukti mati saat reconnect -> satu pengganti.
+    asli_connect = sb._connect_entry
+    hit = {"n": 0}
+    def connect_mati(entry, session, account, d):
+        hit["n"] += 1
+        if hit["n"] == 1:
+            raise Exception("Target page, context or browser has been closed")
+        return asli_connect(entry, session, account, d)
+    sb._connect_entry = connect_mati
+    try:
+        btn.visible = True; btn_ing.visible = False
+        h2 = sb.do_action("k", akun, dict(SETTING, retry_tugas=0),
+                          "follow", "target_y", _deps=deps)
+    finally:
+        sb._connect_entry = asli_connect
+    cek("session mati terbukti: hapus lama, buat satu pengganti",
+        h2["status"] == "ok" and buat["n"] == 1
+        and lepas == ["sess-standby-lama"]
+        and h2["sessions_created"] == 1)
+    sb.release_pooled("akun_retrieve", paksa=True)
+
 if __name__ == "__main__":
     test_retry_sebelum_klik()
     test_timeout_habis()
@@ -2515,7 +2627,6 @@ if __name__ == "__main__":
     test_pr_client_setting()
     test_kuota()
     test_istirahat_dan_earn()
-    test_unfollow_whitelist()
     test_batas_log_dan_mode_satu()
     test_batal_macet_dan_reset_setting()
     test_public_status_kartu()
@@ -2531,12 +2642,14 @@ if __name__ == "__main__":
     test_sisa_istirahat_proxy_lama_bangun()
     test_session_reuse_idle_dan_suspend_stop_total()
     test_login_stop_logout_stop_total()
-    test_rotate_key_penuh_kredit_lanjut_tugas_sama()
+    test_key_tetap_tidak_rotate()
     test_playwright_satu_thread_force_release()
     test_full_cookie_ig_profile_tetap_tanpa_reinject()
     test_stuck_cek_tugas_blokir_akun_lain()
     test_antrean_q_basi_dan_cari_tugas_dalam()
     test_stok_key_tambah_bukan_ganti()
+    test_ikatan_key_dan_profile_saat_tambah()
+    test_session_mati_baru_buat_ulang_dan_retrieve()
     test_slot_key_tidak_bocor_dan_semaphore_tetap()
     test_tanpa_filter_left_sisa_target_reset_riwayat()
     test_fetch_tugas_kosong_tidak_menular_antar_akun()

@@ -87,7 +87,8 @@ def test_create_profile_browser_cdp():
                                 "save_changes": True}
         and body["proxy"] == {"mode": "auto"}
         and body["challenge_handling"] == {"enabled": True}
-        and body["timeout_seconds"] == 300)
+        and body["timeout_seconds"] == 259200
+        and body["standby_idle_timeout_seconds"] == 120)
     cek("profile di-cache per key (POST /profiles sekali)",
         sum(u.endswith("/profiles") for u in urls) == 1
         and sum(u.endswith("/browsers") for u in urls) == 2)
@@ -171,10 +172,26 @@ def test_delete_dan_estimasi():
         panggilan[0][0] == "DELETE"
         and panggilan[0][1].endswith("/browsers/sess1")
         and panggilan[0][2]["Authorization"] == "Bearer k")
-    cek("reuse idle mati (standby makan slot)",
-        sb.reuse_detik(dict(SETTING, reuse_session_detik=720)) == 0)
+    cek("session tetap standby maks 72 jam",
+        sb.reuse_detik(SETTING) == 259200
+        and sb.reuse_detik(dict(SETTING, reuse_session_detik=999999))
+        == 259200)
     cek("tarif headless docs $0,06/jam",
         abs(eng.KERNEL_HEADLESS_PER_DETIK * 3600 - 0.06) < 0.001)
+    # DELETE gagal (500) dicoba sekali lagi, bukan diam-diam
+    # meninggalkan browser standby makan slot 300 detik.
+    hitung = {"n": 0}
+
+    def handler_gagal(m, u, j):
+        hitung["n"] += 1
+        return Resp(500 if hitung["n"] == 1 else 200, {})
+    panggilan, asli = pasang(handler_gagal)
+    try:
+        sb.release_session("k", "sess2")
+    finally:
+        lepas(asli)
+    cek("DELETE browser gagal dicoba lagi sampai berhasil",
+        hitung["n"] == 2)
 
 
 def test_import_backup_steel_lama():

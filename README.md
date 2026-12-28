@@ -3,7 +3,7 @@
 Panel tugas pr.social (follow + like) dengan aksi Instagram di
 **Kernel cloud browser** (api.onkernel.com) — adaptasi Panel Steel
 Egi sesudah akun Steel suspended 26 Des 2026. Perilaku panel sama
-(cap bebas diatur di Setting, bawaan 10/jam + 240/hari, 0=tanpa cap;
+(cap bebas diatur di Setting, bawaan 25/jam, 0=tanpa cap;
  jeda 2 menit, pacing POST 4 detik, stagger
 15 detik, tab Feedback/Suspend/STOP-LOGOUT, Auto WD >$0,10);
 lapisan browser diganti Kernel:
@@ -41,7 +41,7 @@ Di `kernel_browser.py`:
 - Klik yang sudah dicoba tapi hasilnya tidak pasti (*uncertain*)
   **tidak pernah di-retry/diklik ulang**; tugasnya ditandai pending
   uncertain dan tidak diambil lagi.
-- Browser Kernel **selalu dihapus** (`finally`), tiap percobaan.
+- Session Kernel tetap standby antar tugas; tidak DELETE tiap percobaan.
 - Info error jelas tahapnya, mis. `timeout di tahap goto — gagal
   sesudah 3 percobaan, klik belum terjadi`.
 - Klasifikasi sederhana: blank / login / challenge (suspend) /
@@ -68,11 +68,11 @@ panel) — sekarang ditangani retry + log jelas, bukan macet diam.
   per akun. Pacing POST global di atas tetap jalan. Stagger
   Jalankan Semua tetap 15 detik/akun.
 - Rotate API key Kernel otomatis maks browser/key sesuai
-  Setting (bawaan 5, plan Free); key penuh/kredit habis rotate ke key
+  Setting (maks 5 akun/key); key penuh/kredit habis berhenti di key tetap itu, tidak rotate ke key
   berikutnya, tugas yang sama dilanjut tidak di-skip.
 - Cap **bebas diatur pengguna** (bawaan **10/jam + 240/24 jam**,
   0 = tanpa cap, tidak dikunci maks), jeda **2 menit** (Setting;
-  10 follow/jam selesai ~20 menit). **Browser Kernel dihapus sesudah tiap tugas** (standby makan
+  25 follow/jam dari kuota screenshot). **Session Kernel tetap standby antar tugas** (tidak makan
   slot), profil login tersimpan untuk tugas berikutnya.
 - Paralel bawaan **5** akun (plan Free, 1 API key cukup), stagger **15 detik**
   antar akun saat Jalankan Semua, jangan serentak (keputusan Egi).
@@ -182,7 +182,7 @@ Satu/Bergantian/Bersamaan (paralel maks 50), kuota
 token-bucket opsional (bawaan mati, refill aman 10/jam), tahan
 tugas + jeda aman, istirahat Action Block + lanjut otomatis,
 hemat media, auto-start/auto-restart, batas log, reset setting,
-tab Dompet, kartu penghasilan/follow/like hari ini, dan unfollow
+tab Dompet, kartu penghasilan/follow/like hari ini (tanpa unfollow)
 terjadwal + whitelist (bawaan MATI, belum terbukti live; hanya
 follow hasil panel ini umur >24 jam). Surfing hanya setting,
 belum aktif live. Abaikan pembatasan IG, Upstash, dan Kernel

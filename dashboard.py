@@ -134,7 +134,7 @@ function kartu(a){
  <div class="box"><div class="k">Follow / Like hari ini</div><b>${a.follow_hari_ini||0} / ${a.like_hari_ini||0}</b></div>
  <div class="box"><div class="k">Kuota</div><b>${a.kuota===null||a.kuota===undefined?"mati":a.kuota}</b></div></div>
  ${a.rest_sisa_detik?`<div class="warn">Istirahat sisa ${Math.floor(a.rest_sisa_detik/3600)}j ${Math.floor(a.rest_sisa_detik%3600/60)}m</div>`:""}
- <div class="kecil" style="margin-top:8px">Profile Kernel ${a.profile_set?"tersimpan":"belum"} · cookie IG ${a.ig_full_cookie?("full "+a.ig_cookie_count):"sessionid saja"} · proxy ${a.proxy_gagal?'<b style="color:var(--red)">PROXY GAGAL</b>':a.proxy_cek_ok?("OK"+(a.proxy_ip?" exit "+esc(a.proxy_ip):"")):a.proxy_on?"nyala (rotate, belum dicek)":"MATI (tanpa proxy)"}${a.proxy_cek_time?" · cek "+new Date(a.proxy_cek_time*1000).toLocaleString("id-ID"):""}${a.proxy_cek_error?" · "+esc(a.proxy_cek_error):""} · sesi Kernel ${a.kernel_sessions} · credits ${a.kernel_credits}${a.kernel_last_session_id?" · sesi terakhir "+esc(a.kernel_last_session_id):""}</div>
+ <div class="kecil" style="margin-top:8px">Profile Kernel ${a.profile_set?"tersimpan":"belum"} · cookie IG ${a.ig_full_cookie?("full "+a.ig_cookie_count):"sessionid saja"} · proxy ${a.proxy_gagal?'<b style="color:var(--red)">PROXY GAGAL</b>':a.proxy_cek_ok?("OK"+(a.proxy_ip?" exit "+esc(a.proxy_ip):"")):a.proxy_on?"nyala (rotate, belum dicek)":"MATI (tanpa proxy)"}${a.proxy_cek_time?" · cek "+new Date(a.proxy_cek_time*1000).toLocaleString("id-ID"):""}${a.proxy_cek_error?" · "+esc(a.proxy_cek_error):""} · session Kernel tetap ${a.kernel_sessions} dibuat · API key ${a.kernel_key_slot?"#"+a.kernel_key_slot:"belum terikat — tambah key"} · credits ${a.kernel_credits}${a.kernel_last_session_id?" · sesi terakhir "+esc(a.kernel_last_session_id):""}</div>
  ${a.info?`<div class="warn">! ${esc(a.info)}${a.wake_at&&a.wake_at>Date.now()/1000?`<span data-wake="${a.wake_at}">${sisaDetik(a.wake_at)}</span>`:sisa(a.feedback_until||a.rest_until)}</div>`:""}
  ${a.pending_uncertain?`<div class="warn">! Klik-uncertain lama: tugas diblokir, akun lanjut tugas lain.</div>`:""}
  <div class="acts">${a.running
@@ -245,8 +245,8 @@ function tabBiaya(){
  </div>
  <p class="kecil">Perkiraan dari durasi browser aktif x tarif headless
  docs Kernel ($0,0000166667/detik ≈ $0,06/jam); standby tidak ditagih
- dan browser dihapus sesudah tiap tugas. Plan Free: kredit $5/bulan,
- 5 browser bersamaan. Angka pasti saldo/kredit ada di dashboard
+; session tiap akun tetap standby antar tugas, tidak dihapus/
+ dibikin baru. Plan Free: kredit $5/bulan, 1 API key maks 5 akun. Angka pasti saldo/kredit ada di dashboard
  Kernel (dashboard.onkernel.com). Sisa perkiraan = saldo manual di
  Setting dikurangi credits tercatat sesudahnya.</p>
  <table><tr><th>Akun</th><th>Sesi</th><th>Estimasi $</th><th>Info terakhir</th></tr>
@@ -265,8 +265,7 @@ function tabSetting(){
  <label>&lt;&lt;&lt; TAMBAH API KEY KERNEL BARU DI SINI, 1 KEY PER BARIS &gt;&gt;&gt; (stok sekarang ${s.kernel_api_key_count||0}, butuh minimal ${s.kernel_api_key_needed||1}; key lama tetap tersimpan, kosongkan kalau tidak nambah)</label>
  <textarea id="s_key" rows="5" autocomplete="off" placeholder="key-baru-1&#10;key-baru-2"></textarea>
  ${chk("s_key_ganti_total","Ganti total stok key (hapus key lama)",false)}
- <div class="kecil">Plan Free Kernel: maks 5 browser bersamaan per API key/org, kredit $5/bulan — rotate otomatis: key penuh/kredit habis langsung pindah key berikutnya dan lanjut tugas yang sama, tidak skip. Browser dihapus sesudah tiap tugas (standby tetap makan slot), profil login per akun tersimpan.</div>
- ${num("s_per_key","Maks browser bersamaan per API key (plan Free=5; naikkan kalau plan naik)",s.kernel_per_key,1,150)}
+ <div class="kecil">1 API key Kernel maks 5 akun, terikat tetap (tidak rotate). Tambah akun langsung dibuatkan profile Kernel + API key-nya; semua key penuh 5 akun = tambah API key baru. Session browser tiap akun tetap itu-itu saja: antar tugas standby, tidak dihapus/dibikin baru.</div>
  ${chk("s_proxy_bawaan","Proxy bawaan Kernel + challenge handling (kalau proxy sendiri mati)",s.kernel_proxy_bawaan)}
  <h4>Mode &amp; tugas</h4>
  ${sel("s_mode","Mode akun",s.mode_akun,[["satu","Satu akun"],["bergantian","Bergantian saat kuota habis"],["bersamaan","Semua bersamaan (paralel maks 50)"]])}
@@ -274,11 +273,11 @@ function tabSetting(){
  ${num("s_paralel","Paralel akun (1-50, bawaan 5 sesuai plan Free)",s.paralel,1,50)}
  ${num("s_stagger","Stagger antar akun saat Jalankan Semua (detik, bawaan 15 — jangan serentak)",s.stagger_detik,0,120)}
  ${num("s_pacing","Pacing global start pr.social (detik antar start, bawaan 4; 0=mati)",s.pacing_global_detik,0,30)}
- ${num("s_jam","Cap per jam (bebas, 0=tanpa cap, bawaan 10)",s.max_jam,0,"")}
- ${num("s_hari","Cap per 24 jam (bebas, 0=tanpa cap, bawaan 240)",s.max_hari,0,"")}
+ ${num("s_jam","Cap per jam (bebas, 0=tanpa cap, bawaan 25)",s.max_jam,0,"")}
+ ${num("s_hari","Cap per 24 jam (bebas, 0=tanpa cap)",s.max_hari,0,"")}
  ${num("s_jeda","Jeda antar aksi (menit, bawaan 2)",s.jeda_menit,0,1440)}
- ${num("s_jeda_aman","Jeda aman antar aksi (detik)",s.jeda_aman_detik,0,3600)}
- ${num("s_tahan","Tahan tugas sebelum aksi (detik)",s.tahan_tugas_detik,0,600)}
+ ${num("s_jeda_aman","Jeda aman tahan tugas (detik, bawaan 10)",s.jeda_aman_detik,0,3600)}
+ ${num("s_tahan","Batas tahan tugas (detik, bawaan 60)",s.tahan_tugas_detik,0,600)}
  ${num("s_cek_kosong","Jeda cek ulang saat tugas kosong (detik)",s.jeda_cek_kosong_detik,5,3600)}
  <h4>pr.social</h4>
  <label>Alamat situs pr.social</label><input id="s_pr_url" value="${esc(s.pr_base_url)}">
@@ -291,6 +290,8 @@ function tabSetting(){
  ${num("s_retry","Retry per tugas sebelum klik (klik uncertain tidak diulang)",s.retry_tugas,0,5)}
  ${num("s_klik_timeout","Timeout klik tombol (ms, bawaan 15000)",s.klik_timeout_ms,3000,30000,1000)}
  ${chk("s_batal_macet","Batalkan tugas macet saat mulai",s.batalkan_macet_awal)}
+${num("s_idle","Browser idle timeout sebelum standby (detik, bawaan 120)",s.idle_session_detik,10,300)}
+${chk("s_hemat_media","Hemat kuota: sembunyikan gambar/video",s.hemat_media)}
  ${chk("s_screenshot","Simpan screenshot sebelum Follow",s.screenshot_sebelum_follow)}
  <div class="kecil">Browser Kernel dibuat per tugas lalu dihapus (slot bebas, profil tersimpan). UA/viewport IG bawaan Kernel, tidak diubah.</div>
  <h4>Keamanan &amp; istirahat</h4>
@@ -302,24 +303,12 @@ function tabSetting(){
  <div class="kecil">Abaikan pembatasan IG sengaja TIDAK ada: akun kena
  Action Block selalu istirahat.</div>
  <h4>Kuota token-bucket (opsional)</h4>
- ${chk("s_kuota_on","Kuota aktif (bawaan mati; cap/jeda tetap jalan)",s.kuota_aktif)}
+ ${chk("s_kuota_on","Kuota aktif (bawaan aktif, screenshot)",s.kuota_aktif)}
  ${num("s_kuota_maks","Simpanan kuota maks",s.kuota_maks,0.5,100,0.5)}
- ${num("s_kuota_refill","Refill kuota per jam (aman 10, jangan 25)",s.kuota_refill_per_jam,0.1,100,0.1)}
+ ${num("s_kuota_refill","Refill kuota per jam (bawaan 25 = 0,006944444/detik)",s.kuota_refill_per_jam,0.1,100,0.1)}
  ${num("s_kuota_follow","Kuota Follow",s.kuota_follow,0.1,10,0.1)}
  ${num("s_kuota_like","Kuota Like",s.kuota_like,0.1,10,0.1)}
  ${num("s_kuota_min_like","Minimal kuota ambil Like",s.kuota_min_like,0,100,0.5)}
- <h4>Unfollow terjadwal (bawaan mati, belum terbukti live)</h4>
- ${chk("s_unfollow_on","Unfollow otomatis aktif",s.unfollow_aktif)}
- ${num("s_unfollow_jam","Jam unfollow (0-23)",s.unfollow_jam,0,23)}
- ${num("s_unfollow_durasi","Durasi unfollow (menit)",s.unfollow_durasi_menit,1,720)}
- ${num("s_unfollow_gelombang","Akun/target per gelombang",s.unfollow_per_gelombang,1,100)}
- ${num("s_unfollow_jeda_gelombang","Jeda gelombang (detik)",s.unfollow_jeda_gelombang_detik,0,7200)}
- ${num("s_unfollow_min","Jeda antar-unfollow min (detik)",s.unfollow_jeda_min_detik,5,3600)}
- ${num("s_unfollow_max","Jeda antar-unfollow maks (detik)",s.unfollow_jeda_max_detik,5,3600)}
- <label>Whitelist unfollow (username dipisah koma, tidak akan di-unfollow)</label>
- <input id="s_unfollow_whitelist" value="${esc(s.unfollow_whitelist)}">
- <div class="kecil">Hanya unfollow hasil follow panel ini yang umurnya
- &gt;24 jam. Coba 1 akun dulu sebelum dinyalakan luas.</div>
  <h4>Surfing (bawaan mati, belum aktif live)</h4>
  ${chk("s_surfing_on","Surfing 24 jam (setting saja, belum jalan)",s.surfing_aktif)}
  ${num("s_surfing_jeda","Jeda cek ulang surfing (detik)",s.surfing_jeda_cek_detik,5,3600)}
@@ -366,22 +355,16 @@ async function simpanSetting(){
  pr_base_url:v("s_pr_url"),pr_login_timeout_ms:n("s_pr_timeout"),
  pr_ua:v("s_pr_ua"),tunggu_follow_ms:n("s_tunggu_follow"),
  tunggu_like_ms:n("s_tunggu_like"),retry_tugas:n("s_retry"),klik_timeout_ms:n("s_klik_timeout"),
- batalkan_macet_awal:c("s_batal_macet"),hemat_media:false,
+ batalkan_macet_awal:c("s_batal_macet"),hemat_media:c("s_hemat_media"),
  screenshot_sebelum_follow:c("s_screenshot"),
- idle_session_detik:300,reuse_session_detik:0,kernel_per_key:n("s_per_key"),kernel_proxy_bawaan:c("s_proxy_bawaan"),
+ idle_session_detik:n("s_idle"),reuse_session_detik:259200,kernel_per_key:5,kernel_proxy_bawaan:c("s_proxy_bawaan"),
  istirahat_action_block_jam:n("s_istirahat"),
  lanjut_otomatis:c("s_lanjut_auto"),jeda_lanjut_detik:n("s_jeda_lanjut"),
  jeda_lapor_detik:n("s_jeda_lapor"),batas_cek_status:n("s_batas_cek"),
  kuota_aktif:c("s_kuota_on"),kuota_maks:n("s_kuota_maks"),
  kuota_refill_per_jam:n("s_kuota_refill"),kuota_follow:n("s_kuota_follow"),
  kuota_like:n("s_kuota_like"),kuota_min_like:n("s_kuota_min_like"),
- unfollow_aktif:c("s_unfollow_on"),unfollow_jam:n("s_unfollow_jam"),
- unfollow_durasi_menit:n("s_unfollow_durasi"),
- unfollow_per_gelombang:n("s_unfollow_gelombang"),
- unfollow_jeda_gelombang_detik:n("s_unfollow_jeda_gelombang"),
- unfollow_jeda_min_detik:n("s_unfollow_min"),
- unfollow_jeda_max_detik:n("s_unfollow_max"),
- unfollow_whitelist:v("s_unfollow_whitelist"),
+
  surfing_aktif:c("s_surfing_on"),
  surfing_jeda_cek_detik:n("s_surfing_jeda"),
  auto_start:c("s_auto_start"),auto_restart:c("s_auto_restart"),
@@ -559,7 +542,7 @@ def apply_setting(body):
         ENGINE.bersihkan_sisa_proxy_semua(simpan=False)
     ENGINE.store.save()
     ENGINE.refresh_semaphore()
-    perlu = -(-eng.clamp_paralel(baru.get("paralel")) // eng.kernel_per_key(baru))
+    perlu = -(-max(1, len(ENGINE.store.accounts)) // 5)
     stok = len(eng.kernel_keys(baru))
     peringatan = ""
     try:
@@ -570,7 +553,7 @@ def apply_setting(body):
         pass
     return "Setting tersimpan." + peringatan + (
         f" Stok API key Kernel: {stok} (butuh minimal {perlu} untuk "
-        f"paralel {eng.clamp_paralel(baru.get('paralel'))})."
+        f"{len(ENGINE.store.accounts)} akun, maks 5 akun/key)."
         if stok else " API key Kernel belum diisi.")
 
 

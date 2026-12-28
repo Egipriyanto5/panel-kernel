@@ -6,10 +6,12 @@ sama, lapisan provider diganti sesuai docs kernel.sh:
   {headless, profile:{name, save_changes:true}, timeout_seconds,
   proxy} -> {session_id, cdp_ws_url, browser_live_view_url};
   Playwright connect_over_cdp ke cdp_ws_url.
-- Browser DIHAPUS sesudah tiap tugas (DELETE /browsers/{id}):
-  standby Kernel tidak ditagih tapi TETAP makan slot concurrency
-  (plan Free 5 browser/org), jadi session idle tidak ditahan.
-  Profile tersimpan saat delete (save_changes) untuk tugas berikut.
+- Session browser TETAP per akun (keputusan Egi 28 Des):
+  dibuat sekali, antar tugas CDP diputus -> standby tidak
+  ditagih, tugas berikut reconnect session_id yang sama.
+  DELETE hanya kalau session terbukti mati, cookie/proxy/key
+  berubah, ganti IP, atau akun dihapus. Maks 5 akun terikat
+  per API key = maks 5 session standby per key.
 - Full cookie IG di-inject SEKALI per profile+key; berikutnya
   cookie profile dipakai apa adanya (inject lagi hanya profile
   baru/kosong/cookie berubah). Tanpa clear_cookies.
@@ -45,12 +47,12 @@ T_SPLASH_MS = 15_000     # splash/blank IG sesudah commit -> retry IP baru
 T_TUNGGU_MS = 15_000     # tunggu tombol Follow/Like muncul
 T_KLIK_MS = 15_000       # klik tombol (setting klik_timeout_ms)
 RETRY_MAKS = 2           # retry sesudah percobaan pertama
-BACKOFF = (2, 5)         # detik antar retry (IP rotate berganti)
-REUSE_MAKS_DETIK = 12 * 60   # umur maks session idle dipakai ulang
-REUSE_IDLE_DETIK = 4 * 60    # idle tanpa tugas > ini = lepas session
-# Status yang session-nya TIDAK boleh dipakai ulang.
-_STATUS_LEPAS = {"login", "suspend", "feedback", "rate_limit", "macet",
-                 "please_wait", "proxy_failed", "blank", "timeout"}
+BACKOFF = (2, 5)         # detik antar retry session tetap
+REUSE_MAKS_DETIK = 259200    # umur standby maks session tetap (72 jam)
+REUSE_IDLE_DETIK = 259200    # standby tidak dilepas karena idle
+# Status hasil TIDAK menghapus session tetap; CDP diputus ke
+# standby. Hapus hanya session terbukti mati/berubah konfigurasi.
+_STATUS_LEPAS = set()
 
 
 class KernelError(Exception):
@@ -154,6 +156,55 @@ def _pastikan_profile(api_key, nama_profile):
     if r.status_code in (408, 502, 503, 504):
         raise StageTimeout("create profile", f"HTTP {r.status_code}")
     raise KernelError(f"Kernel buat profile gagal: {pesan}")
+
+
+def ensure_profile(api_key, account):
+    """Buat/impor profile Kernel akun ini di org API key tetapnya."""
+    if not api_key:
+        raise KernelError("API key Kernel belum terikat ke akun ini")
+    _pastikan_profile(api_key, kernel_profile_name(account))
+    return kernel_profile_name(account)
+
+
+def retrieve_session(api_key, session_id, account=None):
+    """Ambil session lama yang masih standby (GET /browsers/{id}).
+
+    Return dict session sama seperti create_session dengan
+    _created=False, atau None kalau terbukti sudah tidak ada
+    (404). Error sementara dilempar StageTimeout supaya panel
+    TIDAK bikin session duplikat membabi buta."""
+    if not api_key or not session_id:
+        return None
+    try:
+        r = requests.get(f"{KERNEL_BASE}/browsers/{session_id}",
+                         headers=_headers(api_key), timeout=T_CREATE)
+    except requests.RequestException as e:
+        raise StageTimeout("retrieve browser", type(e).__name__)
+    if r.status_code == 404:
+        return None
+    try:
+        data = r.json()
+    except Exception:
+        raise KernelError(f"Kernel HTTP {r.status_code} bukan JSON")
+    if r.status_code < 400 and data.get("cdp_ws_url"):
+        return {"id": data.get("session_id") or session_id,
+                "websocketUrl": data["cdp_ws_url"],
+                "profileId": kernel_profile_name(account or {}),
+                "live_view_url": data.get("browser_live_view_url") or "",
+                "_created": False, "_profile_recreated": False}
+    pesan = _pesan_error(data, r.status_code)
+    if r.status_code in (400, 404, 410) and any(
+            x in pesan.lower() for x in
+            ("not found", "does not exist", "expired", "deleted")):
+        return None
+    kind = _key_habis_pesan(pesan, r.status_code)
+    if kind:
+        err = KernelError(f"Kernel key {kind}: {pesan}")
+        err.key_habis = kind
+        raise err
+    if r.status_code in (408, 502, 503, 504, 529):
+        raise StageTimeout("retrieve browser", f"HTTP {r.status_code}")
+    raise KernelError(f"Kernel ambil session lama gagal: {pesan}")
 
 
 def _pastikan_proxy_custom(api_key, settings):
@@ -262,7 +313,7 @@ def create_session(api_key, account, settings):
                     "websocketUrl": data["cdp_ws_url"],
                     "profileId": nama_profile,
                     "live_view_url": data.get("browser_live_view_url")
-                    or "",
+                    or "", "_created": True,
                     "_profile_recreated": bool(percobaan)}
         pesan = _pesan_error(data, r.status_code)
         # Profile belum ada di org key ini (cache basi / baru
@@ -320,9 +371,22 @@ _REAPER_JALAN = False
 
 
 def reuse_detik(settings):
-    """Kernel: reuse idle MATI — standby tetap makan slot
-    concurrency, browser dihapus sesudah tiap tugas."""
-    return 0
+    """Umur standby maks session tetap (detik, maks 72 jam)."""
+    try:
+        v = int((settings or {}).get("reuse_session_detik")
+                or REUSE_MAKS_DETIK)
+    except (TypeError, ValueError):
+        v = REUSE_MAKS_DETIK
+    return max(0, min(REUSE_MAKS_DETIK, v))
+
+
+def _proxy_fingerprint(account, settings):
+    bahan = "|".join(str(x) for x in (
+        bool(settings.get("proxy_on")), settings.get("proxy_scheme"),
+        settings.get("proxy_host"), settings.get("proxy_port"),
+        settings.get("proxy_user"), account.get("proxy_salt") or 0,
+        bool(settings.get("kernel_proxy_bawaan", True))))
+    return hashlib.sha256(bahan.encode()).hexdigest()[:16]
 
 
 def _sid_fingerprint(account):
@@ -336,11 +400,13 @@ def _entry_valid(entry, api_key, account, settings, now=None):
     batas = reuse_detik(settings)
     return bool(
         batas and entry and not entry.get("mau_lepas")
+        and not entry.get("sudah_lepas")
         and entry.get("api_key") == api_key
         and entry.get("sid_fp") == _sid_fingerprint(account)
-        and bool(entry.get("proxy_on")) == bool(settings.get("proxy_on"))
-        and now - entry["dibuat"] < batas
-        and now - entry["terakhir"] < REUSE_IDLE_DETIK)
+        and entry.get("proxy_fp") == _proxy_fingerprint(account, settings)
+        and bool(entry.get("hemat_media")) == bool(
+            settings.get("hemat_media"))
+        and now - entry["dibuat"] < batas)
 
 
 def _di_thread_entry(entry, fn, tunggu_detik=None):
@@ -407,11 +473,10 @@ def _lepas_entry(entry, release_fn=None):
             entry["api_key"], entry["session"].get("id")) or 0.0
     except Exception:
         credits = 0.0
-    if not credits:
-        # Estimasi Biaya Kernel: durasi browser aktif x tarif
-        # headless docs; standby tidak ditagih dan browser selalu
-        # dihapus sesudah tugas, jadi durasi entry ~= durasi aktif.
-        credits = max(0.0, time.time() - entry["dibuat"]) \
+    if not credits and entry.get("aktif_mulai"):
+        # Estimasi hanya durasi tugas aktif terakhir; standby
+        # antar tugas tidak ditagih.
+        credits = max(0.0, time.time() - entry["aktif_mulai"]) \
             * KERNEL_HEADLESS_PER_DETIK
     entry["credits"] = float(credits or 0)
     cb = entry.get("on_release")
@@ -444,6 +509,26 @@ def release_pooled(nama, paksa=False):
     return True
 
 
+def disconnect_pooled(nama):
+    """Putus CDP saja -> browser standby, session tetap sama.
+
+    Tidak DELETE, tidak bebaskan slot key. Return True kalau ada
+    session tetap akun ini."""
+    with _POOL_LOCK:
+        entry = _POOL.get(nama)
+    if not entry or entry.get("sudah_lepas"):
+        return False
+    if entry["lock"].acquire(blocking=False):
+        try:
+            _di_thread_entry(entry, lambda: _tutup_browser(entry),
+                             tunggu_detik=10)
+            entry["context"] = entry["page"] = None
+            entry["terakhir"] = time.time()
+        finally:
+            entry["lock"].release()
+    return True
+
+
 def release_all_pooled():
     with _POOL_LOCK:
         nama_list = list(_POOL)
@@ -461,6 +546,7 @@ def pooled_info(nama):
     return {"session_id": entry["session"].get("id") or "",
             "umur_detik": int(now - entry["dibuat"]),
             "idle_detik": int(now - entry["terakhir"]),
+            "standby": entry.get("browser") is None,
             "sisa_detik": max(0, int(entry["batas"] - (now - entry["dibuat"])))}
 
 
@@ -471,8 +557,7 @@ def _reaper_loop():
         with _POOL_LOCK:
             entries = list(_POOL.values())
         for entry in entries:
-            if (now - entry["dibuat"] >= entry["batas"]
-                    or now - entry["terakhir"] >= REUSE_IDLE_DETIK):
+            if now - entry["dibuat"] >= entry["batas"]:
                 if entry["lock"].acquire(blocking=False):
                     try:
                         _lepas_entry(entry, entry.get("release_fn"))
@@ -727,7 +812,7 @@ def _tunggu_siap(page, aksi):
     Return status classify_page begitu halaman bermakna (ok/private/
     login/feedback/dst) atau tombol aksi sudah terlihat. Splash IG
     (logo saja, teks kosong) > T_SPLASH_MS -> StageTimeout supaya
-    retry session baru IP rotate, bukan nunggu >1 menit."""
+    retry session tetap sama, bukan nunggu >1 menit."""
     batas = time.time() + T_SPLASH_MS / 1000
     dismiss_terakhir = 0.0
     while True:
@@ -881,34 +966,6 @@ def _klik_like(page, tunggu_ms=T_TUNGGU_MS, klik_ms=T_KLIK_MS):
     return "klik like terkirim (status sesudah klik belum terbaca)"
 
 
-def _klik_unfollow(page, tunggu_ms=T_TUNGGU_MS, klik_ms=T_KLIK_MS):
-    """Klik Following -> Unfollow. Klik uncertain tidak di-retry."""
-    btn = _tunggu_tombol(
-        page, lambda: _tombol_ada(page, ("Following", "Mengikuti")),
-        tunggu_ms, "unfollow")
-    if btn is None:
-        if _tombol_ada(page, ("Follow", "Follow Back",
-                              "Ikuti", "Ikuti Balik")):
-            return "sudah tidak follow"
-        return None
-    try:
-        btn.click(timeout=klik_ms)
-    except Exception as e:
-        raise ClickUncertain(f"klik following uncertain: "
-                             f"{type(e).__name__}")
-    page.wait_for_timeout(1200)
-    konfirmasi = _tombol_ada(page, ("Unfollow", "Berhenti Mengikuti"))
-    if konfirmasi is None:
-        raise ClickUncertain("klik following terjadi, tombol unfollow "
-                             "tidak ketemu")
-    try:
-        konfirmasi.click(timeout=klik_ms)
-    except Exception as e:
-        raise ClickUncertain(f"klik unfollow uncertain: "
-                             f"{type(e).__name__}")
-    return "klik unfollow"
-
-
 def _screenshot(page, account):
     try:
         import os
@@ -923,10 +980,18 @@ def _screenshot(page, account):
 
 
 def _buat_entry(api_key, account, settings, deps):
-    """Buat session Kernel baru + connect CDP + inject cookie.
-    Return entry pool (belum tentu disimpan kalau reuse mati)."""
+    """Reconnect session tetap lama kalau masih standby; buat baru
+    HANYA kalau belum ada / terbukti sudah tidak ada (404)."""
     create = deps.get("create_session", create_session)
-    session = create(api_key, account, settings)
+    retrieve = deps.get("retrieve_session", retrieve_session)
+    session = None
+    sid_lama = str(account.get("kernel_session_id")
+                   or account.get("kernel_last_session_id") or "")
+    if sid_lama:
+        session = retrieve(api_key, sid_lama, account)
+    if session is None:
+        session = create(api_key, account, settings)
+    dibuat_baru = bool(session.pop("_created", True))
     profile_recreated = bool(session.pop("_profile_recreated", False))
     profile_id = session.get("profileId") or (
         "" if profile_recreated
@@ -937,16 +1002,17 @@ def _buat_entry(api_key, account, settings, deps):
         "profile_id": profile_id,
         "profile_recreated": profile_recreated,
         "dibuat": time.time(), "terakhir": time.time(),
+        "aktif_mulai": time.time(), "dibuat_baru": dibuat_baru,
         "batas": reuse_detik(settings) or REUSE_MAKS_DETIK,
         "sid_fp": _sid_fingerprint(account),
+        "proxy_fp": _proxy_fingerprint(account, settings),
         "proxy_on": bool(settings.get("proxy_on")),
+        "hemat_media": bool(settings.get("hemat_media")),
         "lock": threading.Lock(), "mau_lepas": False,
         "sudah_lepas": False, "credits": 0.0,
         "release_fn": deps.get("release_session", release_session),
         "on_release": deps.get("on_session_release"),
         "browser": None, "context": None, "page": None, "bukti": None,
-        # Thread khusus session ini: Playwright Sync API tidak
-        # boleh dipakai/ditutup dari thread lain.
         "executor": concurrent.futures.ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="kernel-session"),
         "thread_id": None, "deps": deps,
@@ -955,7 +1021,15 @@ def _buat_entry(api_key, account, settings, deps):
         _di_thread_entry(entry, lambda: _connect_entry(
             entry, session, account, deps))
     except BaseException:
-        _lepas_entry(entry, entry["release_fn"])
+        if dibuat_baru:
+            _lepas_entry(entry, entry["release_fn"])
+        else:
+            # Reconnect gagal sesaat: jangan DELETE session lama.
+            _tutup_browser(entry)
+            try:
+                entry["executor"].shutdown(wait=False)
+            except Exception:
+                pass
         raise
     return entry
 
@@ -984,6 +1058,15 @@ def _connect_entry(entry, session, account, deps):
         context = (browser.contexts[0] if browser.contexts
                    else browser.new_context())
         entry["context"] = context
+        if entry.get("hemat_media"):
+            try:
+                context.route(
+                    "**/*",
+                    lambda route: route.abort()
+                    if route.request.resource_type in ("image", "media")
+                    else route.continue_())
+            except Exception:
+                pass
         try:
             pr_cookies = [{"name": n, "value": str(account.get(k) or ""),
                            "domain": ".pr.social", "path": "/",
@@ -1007,16 +1090,29 @@ def _connect_entry(entry, session, account, deps):
         raise
 
 
+def _session_mati(e):
+    teks = f"{type(e).__name__}: {e}".lower()
+    return any(x in teks for x in (
+        "target page, context or browser has been closed",
+        "browser has been closed", "target closed",
+        "session not found", "browser not found", "404"))
+
+
 def _attempt_once(api_key, account, settings, url, aksi, deps):
-    """Satu percobaan. Session idle per akun dipakai ulang maks
-    12 menit antar tugas; dilepas kalau status buruk/timeout/
-    uncertain/umur habis. Raise StageTimeout (sebelum klik, boleh
-    retry session baru) / ClickUncertain (jangan retry)."""
+    """Satu percobaan dengan session TETAP akun ini.
+
+    Session sama dipakai ulang antar tugas (CDP diputus ->
+    standby). DELETE hanya kalau session terbukti mati saat
+    reconnect atau konfigurasi cookie/proxy/key berubah;
+    sesudah itu SATU session pengganti. Timeout/blank/proxy
+    gagal sebelum klik TIDAK bikin session baru."""
     nama = account.get("nama") or ""
     batas = reuse_detik(settings)
     simpan = bool(batas and deps.get("simpan_session", True))
     entry = None
     dipakai_ulang = False
+    sessions_created = 0
+    credits = 0.0
     with _POOL_LOCK:
         lama = _POOL.get(nama)
     if lama is not None:
@@ -1024,58 +1120,80 @@ def _attempt_once(api_key, account, settings, url, aksi, deps):
         if _entry_valid(lama, api_key, account, settings) and simpan:
             entry = lama
             dipakai_ulang = True
-            # Callback reservasi key terbaru (engine) menggantikan lama.
             if deps.get("on_session_release"):
                 entry["on_release"] = deps["on_session_release"]
             entry["release_fn"] = deps.get(
                 "release_session", release_session)
             entry["deps"] = deps
+            entry["aktif_mulai"] = time.time()
+            try:
+                _di_thread_entry(entry, lambda: _connect_entry(
+                    entry, entry["session"], account, deps))
+            except Exception as e:
+                if not _session_mati(e):
+                    lama["lock"].release()
+                    raise
+                credits += _lepas_entry(entry, entry["release_fn"])
+                lama["lock"].release()
+                entry = None
+                dipakai_ulang = False
+                account["kernel_session_id"] = ""
+                account["kernel_last_session_id"] = ""
         else:
-            # Expired/berubah/STOP: lepas dulu, buat baru di bawah.
-            _lepas_entry(lama, lama.get("release_fn"))
+            credits += _lepas_entry(lama, lama.get("release_fn"))
             lama["lock"].release()
+            account["kernel_session_id"] = ""
+            account["kernel_last_session_id"] = ""
     if entry is None:
         entry = _buat_entry(api_key, account, settings, deps)
+        sessions_created = 1 if entry.get("dibuat_baru") else 0
+        dipakai_ulang = not entry.get("dibuat_baru")
         entry["lock"].acquire()
         if simpan:
             with _POOL_LOCK:
                 _POOL[nama] = entry
             _pastikan_reaper()
-    credits = 0.0
     try:
         hasil = _di_thread_entry(
             entry, lambda: _attempt_pakai(
                 entry, account, settings, url, aksi))
         hasil["session_reused"] = dipakai_ulang
-        hasil["sessions_created"] = 0 if dipakai_ulang else 1
+        hasil["sessions_created"] = sessions_created
         hasil["session_age_detik"] = int(time.time() - entry["dibuat"])
-        status = hasil.get("status")
+        hasil["session_id"] = entry["session"].get("id") or ""
         boleh_simpan = bool(
             simpan and not entry.get("mau_lepas")
-            and status not in _STATUS_LEPAS
-            and not hasil.get("uncertain")
             and time.time() - entry["dibuat"] < batas)
         hasil["session_alive"] = boleh_simpan
+        hasil["session_deleted"] = not boleh_simpan
         if boleh_simpan:
             entry["terakhir"] = time.time()
-            if dipakai_ulang:
-                hasil["info"] = (hasil.get("info") or "") + (
-                    f"; session Kernel dipakai ulang "
-                    f"(umur {hasil['session_age_detik'] // 60} menit"
-                    f"/{batas // 60})")
+            _di_thread_entry(entry, lambda: _tutup_browser(entry))
+            entry["context"] = entry["page"] = None
+            hasil["info"] = (hasil.get("info") or "") + (
+                "; session Kernel tetap standby"
+                if dipakai_ulang else
+                "; session Kernel tetap dibuat sekali, standby")
         else:
-            credits = _lepas_entry(entry, entry["release_fn"])
+            credits += _lepas_entry(entry, entry["release_fn"])
         return hasil
     except BaseException:
-        # Timeout sebelum klik / klik uncertain / error: session
-        # tidak dipakai ulang, retry (kalau ada) session baru.
-        credits = _lepas_entry(entry, entry["release_fn"])
+        try:
+            _di_thread_entry(entry, lambda: _tutup_browser(entry),
+                             tunggu_detik=10)
+            entry["context"] = entry["page"] = None
+            entry["terakhir"] = time.time()
+        except Exception:
+            pass
         raise
     finally:
         entry["lock"].release()
         box = deps.get("_credits_box")
         if box is not None:
             box["value"] = credits
+        sbox = deps.get("_sessions_box")
+        if sbox is not None:
+            sbox["value"] = sessions_created
 
 
 def _attempt_pakai(entry, account, settings, url, aksi):
@@ -1115,7 +1233,7 @@ def _attempt_pakai(entry, account, settings, url, aksi):
             raise StageTimeout("goto", type(e).__name__)
         raise
     # Poll tombol/status maks T_SPLASH_MS; splash/blank lebih lama
-    # -> StageTimeout -> retry session baru.
+    # -> StageTimeout -> retry session tetap sama.
     status = _tunggu_siap(page, aksi)
     _dismiss_dialogs(page)
     status = classify_page(_page_text(page), page.url)
@@ -1142,10 +1260,6 @@ def _attempt_pakai(entry, account, settings, url, aksi):
     try:
         if aksi == "follow":
             teks = _klik_follow(
-                page, int(settings.get("tunggu_follow_ms") or T_TUNGGU_MS),
-                _klik_ms(settings))
-        elif aksi == "unfollow":
-            teks = _klik_unfollow(
                 page, int(settings.get("tunggu_follow_ms") or T_TUNGGU_MS),
                 _klik_ms(settings))
         else:
@@ -1477,7 +1591,9 @@ def _pr_web_pakai(entry, account, settings, deps):
 
 
 def _jalankan(api_key, account, settings, url, aksi=None, _deps=None):
-    deps = _deps or {}
+    deps = dict(_deps or {})
+    _sbox = {"value": 0}
+    deps["_sessions_box"] = _sbox
     sleep = deps.get("sleep", time.sleep)
     attempt_fn = deps.get("attempt_once", _attempt_once)
     total_credits = 0.0
@@ -1488,20 +1604,12 @@ def _jalankan(api_key, account, settings, url, aksi=None, _deps=None):
                                                      RETRY_MAKS))))
     except (TypeError, ValueError):
         retry_maks = RETRY_MAKS
-    def ganti_ip():
-        # Session baru untuk percobaan berikutnya: proxy rotate
-        # memberi IP lain, IP lambat/mati ditinggal. Salt ikut
-        # dikembalikan di hasil supaya engine menyimpannya.
-        try:
-            account["proxy_salt"] = int(account.get("proxy_salt") or 0) + 1
-        except (TypeError, ValueError):
-            account["proxy_salt"] = 1
-
     for percobaan in range(1, retry_maks + 2):
         try:
             # release credits: _attempt_once mengembalikan lewat
             # kunci _credits kalau deps menyediakannya; jalur asli
             # memakai wrapper _attempt_dengan_credits di bawah.
+            _sbox["value"] = 0
             hasil = attempt_fn(api_key, account, settings, url, aksi,
                                deps)
             total_credits += float(hasil.pop("_credits", 0) or 0)
@@ -1510,8 +1618,7 @@ def _jalankan(api_key, account, settings, url, aksi=None, _deps=None):
                     and not hasil.get("clicked")
                     and percobaan <= retry_maks):
                 # Proxy gagal / IG blank sebelum klik: jangan jeda
-                # 20 menit dulu — session baru IP rotate lalu coba lagi.
-                ganti_ip()
+                # 20 menit dulu — coba lagi session tetap sama.
                 sleep(BACKOFF[min(percobaan - 1, len(BACKOFF) - 1)])
                 continue
             hasil.setdefault("clicked", False)
@@ -1531,28 +1638,28 @@ def _jalankan(api_key, account, settings, url, aksi=None, _deps=None):
                                  f"(berhasil percobaan {percobaan})").strip()
             return hasil
         except ClickUncertain as e:
+            total_sessions += int(_sbox.get("value") or 0)
             return {"status": "macet", "info": str(e),
                     "profile_id": profile_id, "clicked": True,
-                    "uncertain": True, "attempts": percobaan, "sessions_created": percobaan, "session_alive": False,
+                    "uncertain": True, "attempts": percobaan, "sessions_created": total_sessions, "session_alive": bool(pooled_info(account.get("nama") or "")), "session_deleted": False,
                     "credits_used": total_credits}
         except StageTimeout as e:
-            # Timeout sebelum klik (goto/splash/CDP): retry session
-            # baru, proxy rotate memberi IP lain, tidak lewat IP
-            # lambat yang sama. Salt terakhir tetap disimpan
-            # walau retry habis, aksi berikutnya IP baru.
-            ganti_ip()
+            total_sessions += int(_sbox.get("value") or 0)
+            # Timeout sebelum klik: retry session TETAP sama,
+            # tidak bikin session/IP baru.
             if percobaan <= retry_maks:
                 sleep(BACKOFF[min(percobaan - 1, len(BACKOFF) - 1)])
                 continue
             return {"status": "timeout",
                     "info": f"{e} — gagal sesudah {percobaan} percobaan "
-                            "(IP rotate berganti tiap retry), "
+                            "(session tetap sama), "
                             "klik belum terjadi",
                     "profile_id": profile_id, "clicked": False,
-                    "uncertain": False, "attempts": percobaan, "sessions_created": percobaan, "session_alive": False,
+                    "uncertain": False, "attempts": percobaan, "sessions_created": total_sessions, "session_alive": bool(pooled_info(account.get("nama") or "")), "session_deleted": False,
                     "proxy_salt": account.get("proxy_salt") or 0,
                     "credits_used": total_credits}
         except KernelError as e:
+            total_sessions += int(_sbox.get("value") or 0)
             if getattr(e, "key_habis", ""):
                 return {"status": "key_habis", "key_habis": e.key_habis,
                         "info": str(e), "profile_id": profile_id,
@@ -1566,7 +1673,7 @@ def _jalankan(api_key, account, settings, url, aksi=None, _deps=None):
                     "profile_id": "" if getattr(e, "profile_expired", False)
                     else profile_id, "session_id": "",
                     "profile_recreated": False, "clicked": False,
-                    "uncertain": False, "attempts": percobaan, "sessions_created": percobaan, "session_alive": False,
+                    "uncertain": False, "attempts": percobaan, "sessions_created": total_sessions, "session_alive": bool(pooled_info(account.get("nama") or "")), "session_deleted": False,
                     "credits_used": total_credits}
         except Exception as e:
             teks = f"{type(e).__name__}: {e}"
@@ -1593,7 +1700,7 @@ def _attempt_dengan_credits(api_key, account, settings, url, aksi, deps):
 
 def do_action(api_key, account, settings, action, target, _deps=None):
     url = target if action == "like" else \
-        f"https://www.instagram.com/{target}/"  # follow & unfollow
+        f"https://www.instagram.com/{target}/"
     deps = dict(_deps or {})
     deps.setdefault("attempt_once", _attempt_dengan_credits)
     return _jalankan(api_key, account, settings, url, aksi=action,
