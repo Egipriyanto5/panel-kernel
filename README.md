@@ -215,3 +215,16 @@ worker akun itu pause. Kartu akun menampilkan berapa lama
 browser manual sudah terbuka — tutup sesudah login. Menutup tab
 Live View saja tidak mengakhiri mode manual. Bila profil/sesi IG
 kedaluwarsa, login manual lagi.
+
+## Pakai cookie IG: default OFF (login manual saja)
+
+Sejak 31 Des 2026 setting **Pakai cookie IG** di Setting →
+Instagram / Kernel default **OFF**, termasuk migrasi data lama
+yang belum punya setting ini. Saat OFF cookie/sessionid IG yang
+tersimpan **tidak dihapus tapi tidak di-inject/dipakai**; akun
+hanya jalan sesudah LOGIN IG MANUAL, akun yang belum login
+manual berhenti dengan status "Belum login manual — tap LOGIN
+IG MANUAL" dan tidak mengambil tugas. Tambah/impor akun tanpa
+cookie IG diterima, cookie impor tersimpan. Centang **Pakai
+cookie IG** lalu SIMPAN SETTING untuk menyalakan lagi perilaku
+lama (inject full cookie sekali ke profil).

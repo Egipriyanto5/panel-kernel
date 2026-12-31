@@ -384,4 +384,146 @@ cek("info clear gagal sampai panel, Live View tetap dibuka",
     hasil["live_view_url"].endswith("control2")
     and "gagal dibersihkan" in hasil["info"])
 
+
+# 14. Pakai cookie IG default OFF (perintah Egi 31 Des 2026):
+#     login manual saja, cookie tersimpan tidak dipakai.
+cek("default Pakai cookie IG OFF + data lama tanpa setting OFF",
+    eng.DEFAULT_SETTINGS["pakai_cookie_ig"] is False
+    and eng.clean_settings({})["pakai_cookie_ig"] is False
+    and eng.clean_settings({"max_jam": 9})["pakai_cookie_ig"] is False
+    and eng.pakai_cookie_ig({}) is False
+    and eng.pakai_cookie_ig({"pakai_cookie_ig": True}) is True)
+
+
+class KonteksInject:
+    def __init__(self):
+        self.ditambah = []
+
+    def cookies(self, url=None):
+        return [{"name": "sessionid", "value": "999%3Amanual",
+                 "domain": ".instagram.com", "path": "/"},
+                {"name": "ds_user_id", "value": "999",
+                 "domain": ".instagram.com", "path": "/"}]
+
+    def add_cookies(self, cookies):
+        self.ditambah.extend(cookies)
+
+
+akun_cookie = {"nama": "cookie1", "sessionid": "123%3Adummy",
+               "ig_cookies": [{"name": "sessionid",
+                               "value": "123%3Adummy",
+                               "domain": ".instagram.com",
+                               "path": "/"}],
+               "ig_cookie_profiles": {}, "proxy_salt": 0}
+ctx_off = KonteksInject()
+bukti_off = kb._inject_cookies(
+    ctx_off, dict(akun_cookie, ig_cookie_profiles={}),
+    profile_id="prof", api_key="k", settings=dict(SETTING))
+cek("OFF tidak inject cookie walau cookie tersimpan ada",
+    ctx_off.ditambah == [] and bukti_off["injected"] is False
+    and bukti_off["cookie_ig_mati"] is True
+    and bukti_off["sessionid_ada"] is True
+    and bukti_off["cookie_count"] == 0)
+ctx_on = KonteksInject()
+bukti_on = kb._inject_cookies(
+    ctx_on, dict(akun_cookie, ig_cookie_profiles={}),
+    profile_id="prof", api_key="k",
+    settings=dict(SETTING, pakai_cookie_ig=True))
+cek("ON perilaku lama: cookie di-inject",
+    len(ctx_on.ditambah) >= 1 and bukti_on["injected"] is True)
+
+# OFF + punya cookie tapi belum login manual: session tugas
+# ditolak sebelum HTTP apa pun.
+panggilan.clear()
+kb.requests.post = fake_post
+try:
+    try:
+        kb.create_session("key-dummy", dict(akun_cookie), SETTING)
+        cek("OFF belum login manual: session tugas ditolak", False)
+    except kb.KernelError as ex:
+        cek("OFF belum login manual: session tugas ditolak",
+            "Belum login manual" in str(ex) and panggilan == [])
+    # OFF + sudah login manual + cookie ada: jalan, cookie
+    # tersimpan tidak menghalangi.
+    sess = kb.create_session(
+        "key-dummy", dict(akun_cookie, ig_login_manual=True),
+        SETTING)
+    cek("OFF login manual jalan tanpa inject cookie",
+        sess["id"] == "sess-manual")
+finally:
+    kb.requests.post = asli[0]
+
+# Engine OFF: tambah akun tanpa cookie IG diterima, start dan
+# recheck ditolak jelas, tugas pr.social tidak diambil.
+tmp_off = tempfile.mkdtemp(prefix="panel-cookie-off-")
+store_off = eng.Store(tmp_off)
+store_off.settings["kernel_api_key"] = "dummy"
+e_off = eng.Engine(store_off, wd_loop=False)
+a_off = e_off.add_account(
+    "tanpacookie", '[{"name":"token","value":"t"},'
+    '{"name":"kd","value":"k"}]', "")
+cek("OFF tambah akun tanpa cookie IG diterima",
+    a_off["nama"] == "tanpacookie"
+    and eng.account_state(a_off, store_off.settings)
+    == "BELUM LOGIN MANUAL")
+cek("OFF start ditolak status jelas",
+    e_off.start("tanpacookie")
+    == "[tanpacookie] Belum login manual — tap LOGIN IG MANUAL"
+    and "tanpacookie" not in e_off.running)
+kartu_off = [x for x in e_off.public_status()["accounts"]
+             if x["nama"] == "tanpacookie"][0]
+cek("OFF kartu akun status Belum login manual",
+    kartu_off["status"]
+    == "Belum login manual — tap LOGIN IG MANUAL")
+fetch_off = []
+e_off.pr.fetch_tasks = lambda akun, terlarang: fetch_off.append(1) or []
+import threading as _th
+cek("OFF worker tidak ambil tugas pr.social",
+    e_off._satu_tugas_isi(a_off, _th.Event()) is True
+    and fetch_off == [])
+cek("OFF recheck ditolak sebelum buka browser",
+    "Belum login manual" in e_off.recheck_manual("tanpacookie"))
+
+# OFF sesudah login manual: akun boleh jalan tanpa cookie.
+a_off["ig_login_manual"] = True
+store_off.settings["jeda_cek_kosong_detik"] = 60
+cek("OFF login manual state lengkap + start jalan",
+    eng.account_state(a_off, store_off.settings) == "LENGKAP"
+    and "JALAN" in e_off.start("tanpacookie"))
+e_off.stop_all()
+
+# Setting persisten: ON tersimpan dan bertahan reload; cookie
+# akun tidak terhapus saat OFF.
+store_off.settings["pakai_cookie_ig"] = True
+a_off["ig_cookies"] = list(akun_cookie["ig_cookies"])
+a_off["sessionid"] = "123%3Adummy"
+store_off.save()
+store_off2 = eng.Store(tmp_off)
+cek("setting Pakai cookie IG persisten + cookie tidak terhapus",
+    store_off2.settings["pakai_cookie_ig"] is True
+    and store_off2.find("tanpacookie")["sessionid"]
+    == "123%3Adummy"
+    and len(store_off2.find("tanpacookie")["ig_cookies"]) == 1)
+
+# Impor backup lama tanpa setting: OFF, cookie impor tersimpan.
+tmp_imp = tempfile.mkdtemp(prefix="panel-cookie-imp-")
+store_imp = eng.Store(tmp_imp)
+store_imp.settings["pakai_cookie_ig"] = True
+e_imp = eng.Engine(store_imp, wd_loop=False)
+import json as _json
+e_imp.import_data(_json.dumps({
+    "settings": {"max_jam": 9},
+    "accounts": [{"nama": "impor1", "token": "t", "kd": "k",
+                  "sessionid": "123%3Adummy",
+                  "ig_cookies": akun_cookie["ig_cookies"]}]}))
+cek("impor lama tanpa setting jadi OFF, cookie tetap tersimpan",
+    store_imp.settings["pakai_cookie_ig"] is False
+    and store_imp.find("impor1")["sessionid"] == "123%3Adummy"
+    and len(store_imp.find("impor1")["ig_cookies"]) == 1)
+
+cek("dashboard checkbox Pakai cookie IG + simpan setting",
+    'chk("s_cookie_ig","Pakai cookie IG' in dash
+    and "pakai_cookie_ig:c(\"s_cookie_ig\")" in dash
+    and "cookie IG lagi OFF" in dash)
+
 print(f"\n{LULUS} test login manual lulus, 0 gagal.")

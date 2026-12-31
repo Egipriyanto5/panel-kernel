@@ -21,10 +21,11 @@ Aturan aman yang dipertahankan (sederhana):
   recheck MANUAL saja (tombol COBA LAGI), tidak ada auto-recheck
 - Halaman login IG (Log in/Sign up/Open Instagram): langsung
   tab STOP/LOGOUT + berhenti total, perbaiki sessionid di tab itu
-- Full cookie IG JSON (cookie-editor): SEMUA cookie di-inject
-  SEKALI ke profile Kernel tetap per akun; sesi berikutnya profile
-  yang sama dipakai, sessionid TIDAK di-reinject tiap sesi
-  (inject lagi hanya profile baru/kosong atau cookie berubah)
+- Cookie IG default MATI (perintah Egi 31 Des 2026): login manual
+  saja lewat LOGIN IG MANUAL, cookie tersimpan tidak dihapus tapi
+  tidak di-inject. Setting "Pakai cookie IG" ON mengembalikan
+  perilaku lama: full cookie JSON di-inject SEKALI ke profile
+  Kernel tetap per akun, sessionid TIDAK di-reinject tiap sesi
 - pending task yang kliknya uncertain tidak pernah diklik ulang
 - Auto WD > $0.10: intent disimpan sebelum POST, status unknown
   tidak pernah di-submit ulang
@@ -59,6 +60,7 @@ DEFAULT_SETTINGS = {
     "max_jam": 25, "max_hari": 0, "jeda_menit": 2, "paralel": 5,
     "kernel_per_key": 5, "kernel_proxy_bawaan": True,
     "kernel_api_key": "", "kernel_api_keys": [], "proxy_on": False, "proxy_host": "",
+    "pakai_cookie_ig": False,  # OFF=login manual saja (Egi 31 Des)
     "migrasi_proxy_opsional": False, "migrasi_session_reuse": False,
     "migrasi_pacing_pr": False, "migrasi_kernel_tetap": False,
     "reuse_session_detik": 259200,  # umur session tetap maks 72 jam
@@ -116,7 +118,7 @@ _NUM_SPEC = {
 _FLOAT_KEYS = {k for k in _NUM_SPEC if k.startswith("kuota_")
                or k in ("offset_timezone_jam", "kernel_wallet_last",
                         "kernel_wallet_baseline")}
-_BOOL_KEYS = {"proxy_on", "kernel_proxy_bawaan", "migrasi_proxy_opsional", "migrasi_session_reuse", "migrasi_pacing_pr", "migrasi_kernel_tetap", "wd_auto", "batalkan_macet_awal", "hemat_media",
+_BOOL_KEYS = {"pakai_cookie_ig", "proxy_on", "kernel_proxy_bawaan", "migrasi_proxy_opsional", "migrasi_session_reuse", "migrasi_pacing_pr", "migrasi_kernel_tetap", "wd_auto", "batalkan_macet_awal", "hemat_media",
               "screenshot_sebelum_follow", "lanjut_otomatis", "kuota_aktif",
               "auto_start", "auto_restart",
               "surfing_aktif"}
@@ -1360,10 +1362,21 @@ def account_tab(a, now=None):
     return "akun"
 
 
-def account_state(a):
+def pakai_cookie_ig(settings):
+    """Setting Pakai cookie IG. Default/migrasi data lama = OFF
+    (login manual saja, perintah Egi 31 Des 2026)."""
+    return bool((settings or {}).get("pakai_cookie_ig"))
+
+
+def account_state(a, settings=None):
     if a.get("logout_parked") or a.get("sesi_mati"):
         return "LOGOUT"
-    if not a.get("sessionid") and "sessionid" not in ig_cookie_names(a) \
+    if not pakai_cookie_ig(settings):
+        # Cookie IG mati: hanya profil hasil login manual yang
+        # boleh jalan, cookie tersimpan tidak dipakai.
+        if not a.get("ig_login_manual"):
+            return "BELUM LOGIN MANUAL"
+    elif not a.get("sessionid") and "sessionid" not in ig_cookie_names(a) \
             and not a.get("ig_login_manual"):
         return "BELUM SESSIONID"
     if not (a.get("cookie_kd") and a.get("cookie_token")):
@@ -2222,7 +2235,8 @@ class Engine:
         daftar = [self.store.find(nama)] if nama else list(self.store.accounts)
         ok = gagal = 0
         for a in daftar:
-            if not a or account_state(a) != "LENGKAP":
+            if not a or not (a.get("cookie_kd")
+                             and a.get("cookie_token")):
                 continue
             try:
                 info = self.pr.fetch_wallet(a, paksa=True)
@@ -2281,11 +2295,19 @@ class Engine:
         if a.get("suspend_parked"):
             return f"[{nama}] parkir Suspend — pakai COBA LAGI (recheck manual)."
         if a.get("logout_parked") or a.get("sesi_mati"):
+            if not pakai_cookie_ig(self.store.settings):
+                return (f"[{nama}] LOGOUT (halaman login IG) — "
+                        "LOGIN IG MANUAL dulu, lalu COBA LAGI "
+                        "(recheck manual).")
             return (f"[{nama}] LOGOUT (halaman login IG) — perbaiki "
                     "sessionid di tab STOP/LOGOUT, atau COBA LAGI "
                     "(recheck manual).")
-        if account_state(a) != "LENGKAP":
-            return f"[{nama}] belum lengkap: {account_state(a)}."
+        if not pakai_cookie_ig(self.store.settings) \
+                and not a.get("ig_login_manual"):
+            return f"[{nama}] Belum login manual — tap LOGIN IG MANUAL"
+        if account_state(a, self.store.settings) != "LENGKAP":
+            return (f"[{nama}] belum lengkap: "
+                    f"{account_state(a, self.store.settings)}.")
         if not kernel_keys(self.store.settings):
             return "API key Kernel belum diisi di Setting."
         if (a.get("feedback_until") or 0) > time.time():
@@ -2502,7 +2524,7 @@ class Engine:
                         "baru di Setting")
             self.store.save()
         self.store.log(f"[{nama}] akun {'ditambah' if baru else 'diperbarui'}"
-                       f" ({account_state(a)})", "sistem", nama)
+                       f" ({account_state(a, self.store.settings)})", "sistem", nama)
         return a
 
     def login_ig_manual(self, nama, _deps=None):
@@ -2671,6 +2693,9 @@ class Engine:
                     "login & tutup browser dulu.")
         if nama in self.running:
             return f"[{nama}] sedang jalan."
+        if not pakai_cookie_ig(self.store.settings) \
+                and not a.get("ig_login_manual"):
+            return f"[{nama}] Belum login manual — tap LOGIN IG MANUAL"
         threading.Thread(target=self._recheck, args=(a,),
                          daemon=True).start()
         return f"[{nama}] recheck manual dimulai (1x buka IG di Kernel)."
@@ -2776,6 +2801,10 @@ class Engine:
                     data.get("settings"), dict):
                 self.store.settings = clean_settings(
                     dict(data["settings"], wd_auto=False), self.store.settings)
+                if "pakai_cookie_ig" not in data["settings"]:
+                    # Backup lama tanpa setting ini = cookie IG
+                    # mati (login manual saja, perintah Egi).
+                    self.store.settings["pakai_cookie_ig"] = False
                 self.store.settings.update(rahasia)
                 if "kernel_per_key" not in data["settings"]:
                     # Backup Panel Steel lama: API key Steel tidak
@@ -2925,7 +2954,7 @@ class Engine:
         if self.store.settings.get("wd_auto") is not True:
             return
         for a in list(self.store.accounts):
-            if account_state(a) != "LENGKAP":
+            if not (a.get("cookie_kd") and a.get("cookie_token")):
                 continue
             if wd_amount(a.get("balance")) or a.get("wd_intent"):
                 self._withdraw(a)
@@ -3325,6 +3354,24 @@ class Engine:
                         break
                     continue
                 s = self.store.settings
+                if not pakai_cookie_ig(s) \
+                        and not a.get("ig_login_manual"):
+                    # Cookie IG mati + belum login manual: jangan
+                    # ambil/start tugas, jangan buat session.
+                    # Tidur sampai login manual selesai atau
+                    # setting cookie dinyalakan lagi.
+                    if not self._sleep_countdown(
+                            nama,
+                            "Belum login manual — tap LOGIN IG MANUAL",
+                            "cookie IG mati; akun jalan sesudah "
+                            "LOGIN IG MANUAL",
+                            5, stop,
+                            wake_check=lambda: bool(
+                                a.get("ig_login_manual"))
+                            or pakai_cookie_ig(
+                                self.store.settings)):
+                        break
+                    continue
                 if not s.get("proxy_on") and bersihkan_sisa_proxy(a):
                     # Sisa istirahat PROXY GAGAL lama: bangun sekarang,
                     # jangan tidur di gerbang rest_until (clear di
@@ -3710,6 +3757,12 @@ class Engine:
     def _satu_tugas_isi(self, a, stop):
         import kernel_browser
         nama = a["nama"]
+        if not pakai_cookie_ig(self.store.settings) \
+                and not a.get("ig_login_manual"):
+            self._set_status(
+                nama, "Belum login manual — tap LOGIN IG MANUAL",
+                "cookie IG mati; tugas tidak diambil")
+            return True
         if self.store.settings.get("proxy_on"):
             self._set_status(nama, "cek proxy",
                              "cek proxy sebelum ambil tugas")
@@ -4117,7 +4170,7 @@ class Engine:
             rt = self.status.get(a["nama"]) or {}
             akun.append({
                 "nama": a["nama"], "tab": account_tab(a, now),
-                "state": account_state(a),
+                "state": account_state(a, self.store.settings),
                 "running": a["nama"] in self.running,
                 "manual_mode": a["nama"] in self.manual_mode,
                 "manual_detik": int(now - self.manual_sejak[a["nama"]])
@@ -4125,7 +4178,12 @@ class Engine:
                 "ig_login_manual": bool(a.get("ig_login_manual")),
                 "status": ("Mode manual — login IG"
                            if a["nama"] in self.manual_mode
-                           else rt.get("status") or account_state(a)),
+                           else "Belum login manual — tap LOGIN IG MANUAL"
+                           if not pakai_cookie_ig(self.store.settings)
+                           and not a.get("ig_login_manual")
+                           and a["nama"] not in self.running
+                           else rt.get("status") or account_state(
+                               a, self.store.settings)),
                 "info": rt.get("info") or a.get("feedback_info")
                         or a.get("suspend_info")
                         or a.get("logout_info") or "",

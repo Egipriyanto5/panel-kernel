@@ -26,7 +26,8 @@ def cek(nama, kondisi):
 
 AKUN = {"nama": "akun_contoh", "sessionid": "123%3Adummy",
         "proxy_salt": 0}
-SETTING = dict(eng.DEFAULT_SETTINGS)
+# Suite ini menguji perilaku cookie lama: ON eksplisit.
+SETTING = dict(eng.DEFAULT_SETTINGS, pakai_cookie_ig=True)
 
 
 class Resp:

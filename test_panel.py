@@ -27,7 +27,9 @@ def cek(nama, kondisi):
 
 AKUN = {"nama": "akun_contoh", "sessionid": "123%3Adummy",
         "kernel_profile_id": "prof-dummy", "proxy_salt": 0, "ua": ""}
-SETTING = dict(eng.DEFAULT_SETTINGS, kernel_api_key="dummy-key")
+# Suite ini menguji perilaku cookie lama: ON eksplisit.
+SETTING = dict(eng.DEFAULT_SETTINGS, kernel_api_key="key-dummy",
+               pakai_cookie_ig=True)
 
 
 # ---------- kernel: retry hanya sebelum klik ----------
@@ -230,6 +232,8 @@ def buat_engine():
     tmp = tempfile.mkdtemp(prefix="panel-kernel-eng-")
     store = eng.Store(tmp)
     store.settings["kernel_api_key"] = "dummy"
+    # Suite lama menguji perilaku cookie: ON eksplisit.
+    store.settings["pakai_cookie_ig"] = True
     store.settings.update(proxy_on=True, proxy_host="proxy.contoh",
                           proxy_port=823, proxy_user="user__cr.id",
                           proxy_pass="dummy-pass")
@@ -635,6 +639,8 @@ def test_batal_macet_dan_reset_setting():
                     "uncertain": False, "time": time.time() - 9999}
     a["claimed"] = [111]
     store.settings["kernel_api_key"] = "dummy"
+    # Suite lama menguji perilaku cookie: ON eksplisit.
+    store.settings["pakai_cookie_ig"] = True
     store.settings.update(proxy_on=True, proxy_host="proxy.contoh",
                           proxy_port=823, proxy_user="user__cr.id",
                           proxy_pass="dummy-pass")
@@ -1801,7 +1807,7 @@ def test_login_stop_logout_stop_total():
     cek("sessionid baru membersihkan LOGOUT, balik tab Akun",
         not a["logout_parked"] and not a["sesi_mati"]
         and eng.account_tab(a) == "akun"
-        and eng.account_state(a) == "LENGKAP")
+        and eng.account_state(a, SETTING) == "LENGKAP")
     # Dashboard: tab + tombol perbaiki sessionid ada.
     dash = pathlib.Path(__file__).with_name("dashboard.py").read_text()
     cek("dashboard tab STOP/LOGOUT + PERBAIKI SESSIONID",
@@ -2017,7 +2023,7 @@ def test_full_cookie_ig_profile_tetap_tanpa_reinject():
              "ig_did", "datr"} <= set(nama_cookie)
         and "jahat" not in nama_cookie
         and "kedaluwarsa" not in nama_cookie
-        and eng.account_state(a) == "LENGKAP")
+        and eng.account_state(a, SETTING) == "LENGKAP")
     kue = {c["name"]: c for c in eng.ig_cookies(a)}
     cek("full cookie format Playwright domain/sameSite/expires",
         kue["ig_did"]["domain"] == ".instagram.com"
@@ -2746,11 +2752,11 @@ def test_session_mati_baru_buat_ulang_dan_retrieve():
     # Session terbukti mati saat reconnect -> satu pengganti.
     asli_connect = sb._connect_entry
     hit = {"n": 0}
-    def connect_mati(entry, session, account, d):
+    def connect_mati(entry, session, account, d, settings=None):
         hit["n"] += 1
         if hit["n"] == 1:
             raise Exception("Target page, context or browser has been closed")
-        return asli_connect(entry, session, account, d)
+        return asli_connect(entry, session, account, d, settings)
     sb._connect_entry = connect_mati
     try:
         btn.visible = True; btn_ing.visible = False

@@ -166,7 +166,7 @@ function kartu(a){
  <div class="box"><div class="k">Follow / Like hari ini</div><b>${a.follow_hari_ini||0} / ${a.like_hari_ini||0}</b></div>
  <div class="box"><div class="k">Kuota</div><b>${a.kuota===null||a.kuota===undefined?"mati":a.kuota}</b></div></div>
  ${a.rest_sisa_detik?`<div class="warn">Istirahat sisa ${Math.floor(a.rest_sisa_detik/3600)}j ${Math.floor(a.rest_sisa_detik%3600/60)}m</div>`:""}
- <div class="kecil" style="margin-top:8px">Profile Kernel ${a.profile_set?"tersimpan":"belum"} · cookie IG ${a.ig_full_cookie?("full "+a.ig_cookie_count):a.ig_login_manual?"login manual profil Kernel":"sessionid saja"} · proxy ${a.proxy_gagal?'<b style="color:var(--red)">PROXY GAGAL</b>':a.proxy_cek_ok?("OK"+(a.proxy_ip?" exit "+esc(a.proxy_ip):"")):a.proxy_on?"nyala (rotate, belum dicek)":"MATI (tanpa proxy)"}${a.proxy_cek_time?" · cek "+new Date(a.proxy_cek_time*1000).toLocaleString("id-ID"):""}${a.proxy_cek_error?" · "+esc(a.proxy_cek_error):""} · session Kernel tetap ${a.kernel_sessions} dibuat · API key ${a.kernel_key_slot?"#"+a.kernel_key_slot:"belum terikat — tambah key"} · credits ${a.kernel_credits}${a.kernel_last_session_id?" · sesi terakhir "+esc(a.kernel_last_session_id):""}</div>
+ <div class="kecil" style="margin-top:8px">Profile Kernel ${a.profile_set?"tersimpan":"belum"} · cookie IG ${!data.settings.pakai_cookie_ig?(a.ig_login_manual?"MATI, login manual profil Kernel":"MATI, belum login manual"):a.ig_full_cookie?("full "+a.ig_cookie_count):a.ig_login_manual?"login manual profil Kernel":"sessionid saja"} · proxy ${a.proxy_gagal?'<b style="color:var(--red)">PROXY GAGAL</b>':a.proxy_cek_ok?("OK"+(a.proxy_ip?" exit "+esc(a.proxy_ip):"")):a.proxy_on?"nyala (rotate, belum dicek)":"MATI (tanpa proxy)"}${a.proxy_cek_time?" · cek "+new Date(a.proxy_cek_time*1000).toLocaleString("id-ID"):""}${a.proxy_cek_error?" · "+esc(a.proxy_cek_error):""} · session Kernel tetap ${a.kernel_sessions} dibuat · API key ${a.kernel_key_slot?"#"+a.kernel_key_slot:"belum terikat — tambah key"} · credits ${a.kernel_credits}${a.kernel_last_session_id?" · sesi terakhir "+esc(a.kernel_last_session_id):""}</div>
  ${a.info?`<div class="warn">! ${esc(a.info)}${a.wake_at&&a.wake_at>Date.now()/1000?`<span data-wake="${a.wake_at}">${sisaDetik(a.wake_at)}</span>`:sisa(a.feedback_until||a.rest_until)}</div>`:""}
  ${a.pending_uncertain?`<div class="warn">! Klik-uncertain lama: tugas diblokir, akun lanjut tugas lain.</div>`:""}
  ${a.manual_mode?`<div class="warn">🖐 Mode manual — login IG: browser manual sudah terbuka ${Math.floor((a.manual_detik||0)/60)} menit. Worker akun ini pause. Sesudah login, tekan SELESAI LOGIN &amp; TUTUP BROWSER supaya browser ditutup dan tidak makan biaya. Menutup tab Live View saja TIDAK mengakhiri mode manual.</div>`:""}
@@ -194,20 +194,20 @@ function kartu(a){
  <button onclick="aksi('reset','${esc(a.nama)}')">RESET PARKIR</button>
  <button onclick="if(confirm('Hapus ${esc(a.nama)}?'))aksi('hapus','${esc(a.nama)}')">HAPUS</button>
  </div></div>`;}
-function formAkun(){return `<div class="panel"><h3>Tambah / Perbaiki Akun</h3>
+function formAkun(){const cookieOn=!!data.settings.pakai_cookie_ig;return `<div class="panel"><h3>Tambah / Perbaiki Akun</h3>
  <label>Username IG</label><input id="f_nama" placeholder="username">
  <label>Cookie pr.social (export cookie-editor JSON, harus ada token + kd)</label>
  <input id="f_cookie" type="password" autocomplete="off" placeholder='tempel cookie JSON token + kd (tersembunyi)'>
- <label>&lt;&lt;&lt; TEMPEL FULL COOKIE IG JSON DI SINI (disarankan, lebih awet) &gt;&gt;&gt;</label>
+ <label>&lt;&lt;&lt; TEMPEL FULL COOKIE IG JSON DI SINI ${cookieOn?"(disarankan, lebih awet)":"(opsional — cookie IG lagi OFF, tidak dipakai)"} &gt;&gt;&gt;</label>
  <input id="f_ig_cookie" type="password" autocomplete="off" placeholder="export cookie-editor JSON dari instagram.com, semua cookie (tersembunyi •••)">
- <label>atau sessionid IG saja</label>
+ <label>atau sessionid IG saja${cookieOn?"":" (opsional, tidak dipakai selama OFF)"}</label>
  <input id="f_sess" type="password" autocomplete="off" placeholder="tempel sessionid (tersembunyi •••)">
  <label>Nama/ID profil browser Kernel (opsional, kosong = dibuat otomatis)</label>
  <input id="f_profile" placeholder="profileId Kernel">
  <label>User-Agent akun ini (opsional)</label><input id="f_ua">
  <button class="primary" onclick="simpanAkun()">SIMPAN AKUN</button>
  <div class="acts"><button class="stop" onclick="if(confirm('Hapus SEMUA akun dari panel?'))aksi('hapus_semua')">KOSONGKAN SEMUA AKUN</button></div>
- <div class="kecil">Full cookie IG di-inject SEKALI ke profile Kernel tetap per akun; sesi berikutnya profile itu dipakai, sessionid tidak di-reinject tiap sesi. Perbaiki akun: isi username sama + full cookie/sessionid baru, parkir bersih otomatis. Kosongkan kotak yang tidak diganti. Semua cookie dimasker, tidak tampil di layar/log. Tanpa cookie IG juga bisa: simpan akun, lalu tekan LOGIN IG MANUAL di kartu akun dan login di browser Kernel.</div></div>`;}
+ <div class="kecil">${cookieOn?"Full cookie IG di-inject SEKALI ke profile Kernel tetap per akun; sesi berikutnya profile itu dipakai, sessionid tidak di-reinject tiap sesi. Perbaiki akun: isi username sama + full cookie/sessionid baru, parkir bersih otomatis. Kosongkan kotak yang tidak diganti. Semua cookie dimasker, tidak tampil di layar/log. Tanpa cookie IG juga bisa: simpan akun, lalu tekan LOGIN IG MANUAL di kartu akun dan login di browser Kernel.":"Cookie IG lagi OFF (login manual saja): kolom cookie/sessionid boleh kosong, akun tetap bisa disimpan. Sesudah simpan, tekan LOGIN IG MANUAL di kartu akun dan login di browser Kernel. Cookie yang ditempel tetap tersimpan tapi tidak dipakai sampai Pakai cookie IG dinyalakan lagi di Setting."}</div></div>`;}
 async function simpanAkun(){const j=await api("/api/tambah",{nama:$("f_nama").value,
  cookie:$("f_cookie").value,sessionid:$("f_sess").value,ig_cookie:$("f_ig_cookie").value,
  kernel_profile_id:$("f_profile").value,ua:$("f_ua").value});
@@ -215,7 +215,7 @@ async function simpanAkun(){const j=await api("/api/tambah",{nama:$("f_nama").va
 function perbaikiSessionid(nama){const n=$("f_nama"),s=$("f_ig_cookie")||$("f_sess");
  if(n)n.value=nama;if(s){s.value="";s.focus();
   s.scrollIntoView({behavior:"smooth",block:"center"});}
- $("msg").textContent="Tempel FULL COOKIE IG JSON baru untuk "+nama+" lalu SIMPAN AKUN.";}
+ $("msg").textContent=data.settings.pakai_cookie_ig?"Tempel FULL COOKIE IG JSON baru untuk "+nama+" lalu SIMPAN AKUN.":"Cookie IG lagi OFF: tekan LOGIN IG MANUAL di kartu "+nama+" untuk login ulang.";}
 function daftarAkun(tabNama){
  let list=data.accounts.filter(a=>a.tab===tabNama);
  if(cari)list=list.filter(a=>a.nama.toLowerCase().includes(cari.toLowerCase()));
@@ -223,8 +223,7 @@ function daftarAkun(tabNama){
   oninput="cari=this.value" onchange="gambar(true)"></div>`;
  if(tabNama==="logout"){h+=`<div class="panel"><h3>STOP/LOGOUT — halaman login IG</h3>
   <div class="kecil">Akun di sini berhenti total (tidak ikut Jalankan Semua).
-  Perbaiki: tekan PERBAIKI SESSIONID di kartu akun, tempel full cookie IG JSON baru di form
-  di bawah, SIMPAN AKUN — akun balik ke tab Akun.</div></div>`+formAkun();}
+  ${data.settings.pakai_cookie_ig?"Perbaiki: tekan PERBAIKI SESSIONID di kartu akun, tempel full cookie IG JSON baru di form di bawah, SIMPAN AKUN — akun balik ke tab Akun.":"Cookie IG lagi OFF: perbaiki dengan LOGIN IG MANUAL di kartu akun, login ulang di browser Kernel, lalu SELESAI LOGIN &amp; TUTUP BROWSER dan COBA LAGI."}</div></div>`+formAkun();}
  if(tabNama==="akun"){h+=formAkun();
   const catatan=data.events.slice(0,5);
   if(catatan.length)h+=`<div class="panel"><h3>Catatan terbaru</h3>${
@@ -326,6 +325,8 @@ function tabSetting(){
  <label>User-Agent pr.social (kosong = Chrome bawaan)</label>
  <input id="s_pr_ua" value="${esc(s.pr_ua)}" placeholder="kosong = bawaan">
  <h4>Instagram / Kernel</h4>
+ ${chk("s_cookie_ig","Pakai cookie IG (ON = inject cookie/sessionid lama; OFF = login manual saja)",s.pakai_cookie_ig)}
+ <div class="kecil">Bawaan OFF sesuai perintah 31 Des: cookie tersimpan tidak dihapus tapi tidak dipakai, akun hanya jalan sesudah LOGIN IG MANUAL. Centang + SIMPAN SETTING untuk menyalakan lagi perilaku cookie lama.</div>
  ${num("s_tunggu_follow","Tunggu tombol Follow (ms)",s.tunggu_follow_ms,1000,120000,1000)}
  ${num("s_tunggu_like","Tunggu tombol Like (ms)",s.tunggu_like_ms,1000,120000,1000)}
  ${num("s_retry","Retry per tugas sebelum klik (klik uncertain tidak diulang)",s.retry_tugas,0,5)}
@@ -406,7 +407,7 @@ async function simpanSetting(){
  tunggu_like_ms:n("s_tunggu_like"),retry_tugas:n("s_retry"),klik_timeout_ms:n("s_klik_timeout"),
  batalkan_macet_awal:c("s_batal_macet"),hemat_media:c("s_hemat_media"),
  screenshot_sebelum_follow:c("s_screenshot"),
- idle_session_detik:n("s_idle"),reuse_session_detik:259200,kernel_per_key:5,kernel_proxy_bawaan:c("s_proxy_bawaan"),
+ idle_session_detik:n("s_idle"),reuse_session_detik:259200,kernel_per_key:5,kernel_proxy_bawaan:c("s_proxy_bawaan"),pakai_cookie_ig:c("s_cookie_ig"),
  istirahat_action_block_jam:n("s_istirahat"),
  lanjut_otomatis:c("s_lanjut_auto"),jeda_lanjut_detik:n("s_jeda_lanjut"),
  jeda_lapor_detik:n("s_jeda_lapor"),batas_cek_status:n("s_batas_cek"),
@@ -617,7 +618,7 @@ def _apply_setting_locked(body):
                           f"ke {baru['paralel']} (maks {eng.PARALEL_MAKS}).")
     except (TypeError, ValueError):
         pass
-    return "Setting tersimpan. Auto WD: " + ("ON." if baru["wd_auto"] else "OFF.") + peringatan + (
+    return "Setting tersimpan. Auto WD: " + ("ON." if baru["wd_auto"] else "OFF.") + " Pakai cookie IG: " + ("ON." if baru.get("pakai_cookie_ig") else "OFF (login manual saja).") + peringatan + (
         f" Stok API key Kernel: {stok} (butuh minimal {perlu} untuk "
         f"{len(ENGINE.store.accounts)} akun, maks 5 akun/key)."
         if stok else " API key Kernel belum diisi.")
@@ -731,7 +732,7 @@ class Handler(BaseHTTPRequestHandler):
                     body.get("ua") or "",
                     ig_cookie_text=body.get("ig_cookie") or "")
                 return self._json({"pesan": f"[{a['nama']}] tersimpan "
-                                            f"({eng.account_state(a)})."})
+                                            f"({eng.account_state(a, ENGINE.store.settings)})."})
             if path == "/api/aksi":
                 aksi, nama = body.get("aksi"), body.get("nama") or ""
                 fn = {"start": lambda: ENGINE.start(nama),

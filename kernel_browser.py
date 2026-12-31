@@ -12,9 +12,10 @@ sama, lapisan provider diganti sesuai docs kernel.sh:
   DELETE hanya kalau session terbukti mati, cookie/proxy/key
   berubah, ganti IP, atau akun dihapus. Maks 5 akun terikat
   per API key = maks 5 session standby per key.
-- Full cookie IG di-inject SEKALI per profile+key; berikutnya
-  cookie profile dipakai apa adanya (inject lagi hanya profile
-  baru/kosong/cookie berubah). Tanpa clear_cookies.
+- Cookie IG default MATI (Egi 31 Des 2026): tugas hanya jalan
+  dari profil hasil LOGIN IG MANUAL, cookie tersimpan tidak
+  di-inject. Setting Pakai cookie IG ON = perilaku lama, full
+  cookie di-inject SEKALI per profile+key.
 - Proxy custom Egi: POST /proxies type=custom lalu proxy:{id}
   (plan Free tidak mengizinkan configurable/BYO proxy — error
   plan dilaporkan jelas, tidak fallback diam-diam). Proxy mati =
@@ -36,7 +37,8 @@ import requests
 from engine import DATA_DIR, KERNEL_BASE, KERNEL_HEADLESS_PER_DETIK, \
     classify_page, classify_proxy_error, ds_user_id_from_sessionid, \
     ig_cookies, ig_cookie_fingerprint, kernel_payload, \
-    kernel_profile_name, proxy_missing, redact_secret, kernel_key_id
+    kernel_profile_name, proxy_missing, redact_secret, kernel_key_id, \
+    pakai_cookie_ig
 
 # timeout per tahap (detik, kecuali klik/tunggu dalam ms untuk Playwright)
 T_CREATE = (10, 30)      # requests (connect, read)
@@ -522,6 +524,9 @@ def create_session(api_key, account, settings, manual_login=False):
         raise KernelError("proxy nyala tapi belum lengkap: "
                          + ", ".join(kurang)
                          + " — lengkapi atau matikan proxy di Setting")
+    if not manual_login and not pakai_cookie_ig(settings) \
+            and not account.get("ig_login_manual"):
+        raise KernelError("Belum login manual — tap LOGIN IG MANUAL")
     if not ig_cookies(account) and not manual_login \
             and not account.get("ig_login_manual"):
         raise KernelError("sessionid/full cookie IG kosong — cookie "
@@ -637,7 +642,11 @@ def _proxy_fingerprint(account, settings):
     return hashlib.sha256(bahan.encode()).hexdigest()[:16]
 
 
-def _sid_fingerprint(account):
+def _sid_fingerprint(account, settings=None):
+    # Cookie IG mati: sidik jari tidak tergantung cookie
+    # tersimpan (tidak dipakai), profil login manual yang dipakai.
+    if settings is not None and not pakai_cookie_ig(settings):
+        return "login-manual"
     # Set cookie IG utuh: full cookie berubah = session idle lama
     # tidak valid, buat session baru + inject sekali ke profile.
     return ig_cookie_fingerprint(account)
@@ -650,7 +659,8 @@ def _entry_valid(entry, api_key, account, settings, now=None):
         batas and entry and not entry.get("mau_lepas")
         and not entry.get("sudah_lepas")
         and entry.get("api_key") == api_key
-        and entry.get("sid_fp") == _sid_fingerprint(account)
+        and entry.get("sid_fp") == _sid_fingerprint(account, settings)
+        and bool(entry.get("pakai_cookie_ig")) == pakai_cookie_ig(settings)
         and entry.get("proxy_fp") == _proxy_fingerprint(account, settings)
         and bool(entry.get("hemat_media")) == bool(
             settings.get("hemat_media"))
@@ -839,7 +849,7 @@ def _pastikan_reaper():
 
 
 def _inject_cookies(context, account, profile_id="", api_key="",
-                    profile_recreated=False):
+                    profile_recreated=False, settings=None):
     """Inject cookie IG ke profile Kernel TETAP — sekali saja.
 
     Full cookie JSON = SEMUA cookie di-inject (sessionid,
@@ -851,7 +861,26 @@ def _inject_cookies(context, account, profile_id="", api_key="",
     ulang, cookie di profile kosong/hilang, atau set cookie
     berubah (fingerprint beda dari marker profile ini).
     TANPA clear_cookies (menghapus cookie profile = IG login).
-    Return bukti tanpa secret: nama cookie + injected/tidak."""
+    Return bukti tanpa secret: nama cookie + injected/tidak.
+    Cookie IG MATI di Setting: TIDAK inject apa pun walau akun
+    punya cookie tersimpan; hanya baca cookie profil hasil login
+    manual sebagai bukti sessionid ada."""
+    if settings is not None and not pakai_cookie_ig(settings):
+        terbaca = []
+        try:
+            terbaca = context.cookies(
+                "https://www.instagram.com/") or []
+        except Exception:
+            terbaca = []
+        ada = {c.get("name"): str(c.get("value"))
+               for c in terbaca if c.get("name")}
+        ds = ds_user_id_from_sessionid(ada.get("sessionid") or "")
+        return {"cookie_names": sorted(ada),
+                "ds_match": bool(ds) and ada.get("ds_user_id") == ds,
+                "sessionid_ada": "sessionid" in ada,
+                "injected": False, "cookie_count": 0,
+                "full_cookie": False, "marker": None,
+                "cookie_ig_mati": True}
     cookies = ig_cookies(account)
     fp = ig_cookie_fingerprint(account)
     # Marker per key+profile: nama profile sama di org key lain
@@ -921,7 +950,9 @@ def _bukti_login(bukti, settings, profile_id, page=None):
               else "proxy MATI",
               "profile Kernel tersimpan" if profile_id
               else "profile Kernel baru",
-              (f"full cookie {bukti.get('cookie_count')} di-inject sekali"
+              ("cookie IG mati, login manual profil Kernel"
+               if bukti.get("cookie_ig_mati")
+               else f"full cookie {bukti.get('cookie_count')} di-inject sekali"
                if bukti.get("injected")
                else "cookie profile dipakai, tanpa reinject")]
     if page is not None:
@@ -1268,7 +1299,8 @@ def _buat_entry(api_key, account, settings, deps):
         "dibuat": time.time(), "terakhir": time.time(),
         "aktif_mulai": time.time(), "dibuat_baru": dibuat_baru,
         "batas": reuse_detik(settings) or REUSE_MAKS_DETIK,
-        "sid_fp": _sid_fingerprint(account),
+        "sid_fp": _sid_fingerprint(account, settings),
+        "pakai_cookie_ig": pakai_cookie_ig(settings),
         "proxy_fp": _proxy_fingerprint(account, settings),
         "proxy_on": bool(settings.get("proxy_on")),
         "hemat_media": bool(settings.get("hemat_media")),
@@ -1283,7 +1315,7 @@ def _buat_entry(api_key, account, settings, deps):
     }
     try:
         _di_thread_entry(entry, lambda: _connect_entry(
-            entry, session, account, deps))
+            entry, session, account, deps, settings))
     except BaseException:
         if dibuat_baru:
             _lepas_entry(entry, entry["release_fn"])
@@ -1298,8 +1330,9 @@ def _buat_entry(api_key, account, settings, deps):
     return entry
 
 
-def _connect_entry(entry, session, account, deps):
-    """Connect CDP + inject cookie — jalan di thread entry."""
+def _connect_entry(entry, session, account, deps, settings=None):
+    """Connect CDP + inject cookie (hanya bila Pakai cookie IG
+    ON) — jalan di thread entry."""
     try:
         if deps.get("connect"):
             browser = deps["connect"](session)
@@ -1346,7 +1379,8 @@ def _connect_entry(entry, session, account, deps):
         entry["bukti"] = _inject_cookies(
             context, account, profile_id=entry.get("profile_id") or "",
             api_key=entry.get("api_key") or "",
-            profile_recreated=bool(entry.get("profile_recreated")))
+            profile_recreated=bool(entry.get("profile_recreated")),
+            settings=settings)
         entry["page"] = (context.pages[0] if context.pages
                          else context.new_page())
     except BaseException:
@@ -1392,7 +1426,7 @@ def _attempt_once(api_key, account, settings, url, aksi, deps):
             entry["aktif_mulai"] = time.time()
             try:
                 _di_thread_entry(entry, lambda: _connect_entry(
-                    entry, entry["session"], account, deps))
+                    entry, entry["session"], account, deps, settings))
             except Exception as e:
                 if not _session_mati(e):
                     lama["lock"].release()
@@ -1477,7 +1511,9 @@ def _attempt_pakai(entry, account, settings, url, aksi):
 
     if not bukti.get("sessionid_ada"):
         return hasil("login",
-                     "cookie sessionid tidak terbaca di profile; "
+                     ("profil belum login IG — LOGIN IG MANUAL lagi; "
+                      if bukti.get("cookie_ig_mati") else
+                      "cookie sessionid tidak terbaca di profile; ")
                      + _bukti_login(bukti, settings, profile_id))
     try:
         # commit = respons pertama diterima. JANGAN
