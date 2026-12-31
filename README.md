@@ -223,8 +223,17 @@ instagram.com, plus seluruh cookie/cache browser manual itu —
 profil Kernel per akun ini memang khusus akun IG tersebut, jadi
 pembersihan ini hanya menyentuh session manual akun itu, bukan
 akun lain). Panel menampilkan berapa cookie IG terhapus/tersisa
-(angka saja). Ini mencegah consent redirect loop
-(`ERR_TOO_MANY_REDIRECTS`) dari data lama profil.
+(angka saja). Consent redirect loop
+(`ERR_TOO_MANY_REDIRECTS`) ternyata tetap bisa terjadi di
+www.instagram.com walau data sudah bersih (kemungkinan bentrok
+IP/region browser Kernel), jadi navigasi login manual mencoba
+beberapa alamat masuk berurutan — www, m.instagram.com, www
+`?hl=en`, lalu beranda instagram.com — sampai form login atau
+tombol Log in benar-benar tampil; panel menyebut alamat yang
+berhasil. Panel tidak mengisi form dan tidak mengklik Log
+in/Sign up; login tetap manual oleh pengguna. Bila semua alamat
+gagal, Live View tetap dibuka dengan saran mengetik
+m.instagram.com/accounts/login/ manual di address bar.
 
 ## Pakai cookie IG: default OFF (login manual saja)
 

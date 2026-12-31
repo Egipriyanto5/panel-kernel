@@ -278,6 +278,16 @@ def _pastikan_proxy_custom(api_key, settings):
 
 
 IG_LOGIN_URL = "https://www.instagram.com/accounts/login/"
+# Jalur cadangan LOGIN IG MANUAL: consent flow Instagram bisa
+# redirect loop di www walau data situs sudah dibersihkan total
+# (terbukti di HP Egi 31 Des 2026), jadi coba beberapa alamat
+# masuk berurutan sampai form/tombol login benar-benar tampil.
+IG_LOGIN_CANDIDATES = (
+    "https://www.instagram.com/accounts/login/",
+    "https://m.instagram.com/accounts/login/",
+    "https://www.instagram.com/accounts/login/?hl=en",
+    "https://www.instagram.com/",
+)
 
 
 def buat_live_view_control(api_key, session_id, ttl_detik=3600):
@@ -432,33 +442,99 @@ def _bersih_data_ig_menyeluruh(context, page):
             "tersisa": tersisa, "gagal": gagal}
 
 
-def _goto_login(page):
-    """Goto login IG; False bila consent/redirect loop."""
-    page.goto(IG_LOGIN_URL, wait_until="commit",
-              timeout=T_GOTO_MS)
+def _status_halaman_login(page):
+    """(siap, loop): siap = form login (input username/password)
+    atau tombol Log in benar-benar tampil di DOM; loop = consent
+    / error redirect Chrome. Hanya membaca DOM: tidak mengklik,
+    tidak mengisi form apa pun."""
     url = str(getattr(page, "url", "") or "")
     if "/consent/" in url or "user_cookie_choice" in url:
-        return False
-    # Halaman error Chrome redirect loop: URL bisa tetap
-    # terlihat biasa, jadi cek isi halamannya juga.
+        return "", True
     try:
         isi = str(page.content() or "")
     except Exception:
         isi = ""
-    return "ERR_TOO_MANY_REDIRECTS" not in isi \
-        and "redirected you too many times" not in isi
+    if "ERR_TOO_MANY_REDIRECTS" in isi \
+            or "redirected you too many times" in isi:
+        return "", True
+    # Deteksi DOM sungguhan lewat evaluate bila tersedia.
+    try:
+        hasil = page.evaluate(
+            "() => {"
+            " const vis = e => !!e && e.offsetParent !== null;"
+            " const pw = document.querySelector("
+            "   'input[type=password]');"
+            " const un = document.querySelector("
+            "   'input[name=username],input[autocomplete=username]');"
+            " if (vis(pw) || vis(un)) return 'form';"
+            " const els = document.querySelectorAll("
+            "   'button,a,[role=button]');"
+            " for (const e of els) {"
+            "   const t = (e.innerText || e.textContent || '')"
+            "     .trim().toLowerCase();"
+            "   if (vis(e) && (t === 'log in' || t === 'login'"
+            "       || t === 'masuk')) return 'tombol'; }"
+            " return ''; }")
+        if hasil in ("form", "tombol"):
+            return hasil, False
+        if hasil == "":
+            # DOM terbaca dan tidak ada form/tombol: jangan
+            # menebak dari HTML mentah.
+            return "", False
+    except Exception:
+        pass
+    # Fallback HTML mentah (evaluate tidak tersedia).
+    rendah = isi.lower()
+    if 'type="password"' in rendah or "type='password'" in rendah \
+            or 'name="username"' in rendah \
+            or "name='username'" in rendah:
+        return "form", False
+    if ">log in<" in rendah or ">login<" in rendah \
+            or ">masuk<" in rendah:
+        return "tombol", False
+    return "", False
+
+
+def _goto_login(page, url=IG_LOGIN_URL):
+    """Goto satu alamat masuk IG, tunggu stabil, deteksi form.
+
+    Return (siap, loop). Tidak mengklik tombol login/signup dan
+    tidak mengisi form: Egi login sendiri di Live View."""
+    page.goto(url, wait_until="commit", timeout=T_GOTO_MS)
+    # Tunggu halaman stabil sebentar (redirect consent / render
+    # form butuh waktu); gagal tunggu bukan kegagalan fatal.
+    try:
+        page.wait_for_load_state("domcontentloaded",
+                                 timeout=5000)
+    except Exception:
+        pass
+    try:
+        page.wait_for_timeout(1500)
+    except Exception:
+        pass
+    return _status_halaman_login(page)
+
+
+def _alamat_ringkas(url):
+    """Hostname+path saja untuk info panel (tanpa query)."""
+    try:
+        from urllib.parse import urlparse
+        u = urlparse(str(url or ""))
+        return (u.hostname or "") + (u.path or "/")
+    except Exception:
+        return "instagram.com/accounts/login/"
 
 
 def _navigasi_login(session):
-    """Bersihkan data IG lama menyeluruh, arahkan ke login IG.
+    """Arahkan browser manual ke form login IG, anti consent loop.
 
-    Return {ok, info}. Urutan: about:blank, bersih-bersih
-    menyeluruh (Storage.clearDataForOrigin + clearBrowser
-    Cookies/Cache + per cookie), verifikasi sisa cookie IG,
-    baru goto login. Info menyertakan angka terhapus/tersisa
-    (tanpa nama/nilai cookie). Gagal clear / goto tetap
-    membuka Live View dengan pesan jujur. Redirect loop
-    sesudah goto pertama: bersih + goto sekali lagi saja."""
+    Return {ok, info}. Urutan: about:blank, bersih-bersih total
+    data IG, lalu coba IG_LOGIN_CANDIDATES berurutan sampai form
+    login / tombol Log in benar-benar tampil. Clear total hanya
+    percobaan pertama dan sesudah alamat yang kena loop. Info
+    menyebut alamat yang berhasil (hostname+path) atau semua
+    gagal + angka cookie terhapus/tersisa. Tidak auto-isi form,
+    tidak auto-klik Log in/Sign up."""
     info = []
     try:
         from playwright.sync_api import sync_playwright
@@ -473,50 +549,64 @@ def _navigasi_login(session):
                         else context.new_page())
                 bersih = {"terhapus": 0, "tersisa": -1,
                           "gagal": []}
-                for percobaan in range(2):
-                    # Urutan: about:blank dulu, bersih-bersih
-                    # menyeluruh, verifikasi sisa, baru goto.
+                perlu_bersih = True
+                for url in IG_LOGIN_CANDIDATES:
+                    if perlu_bersih:
+                        try:
+                            page.goto("about:blank",
+                                      wait_until="commit",
+                                      timeout=T_GOTO_MS)
+                        except Exception:
+                            pass
+                        try:
+                            bersih = _bersih_data_ig_menyeluruh(
+                                context, page)
+                        except Exception:
+                            bersih = {"terhapus": 0,
+                                      "tersisa": -1,
+                                      "gagal": ["total"]}
+                        perlu_bersih = False
+                    siap, loop = "", False
                     try:
-                        page.goto("about:blank",
-                                  wait_until="commit",
-                                  timeout=T_GOTO_MS)
+                        siap, loop = _goto_login(page, url)
                     except Exception:
-                        pass
-                    try:
-                        bersih = _bersih_data_ig_menyeluruh(
-                            context, page)
-                    except Exception:
-                        bersih = {"terhapus": 0, "tersisa": -1,
-                                  "gagal": ["total"]}
-                    try:
-                        if _goto_login(page):
+                        # Goto gagal (timeout/redirect error):
+                        # perlakukan seperti loop, coba alamat
+                        # berikutnya sesudah bersih-bersih.
+                        loop = True
+                    if siap:
+                        info.append(
+                            "Form login Instagram tampil di "
+                            f"{_alamat_ringkas(url)}"
+                            + (" (tap tombol Log in di Live "
+                               "View)." if siap == "tombol"
+                               else "."))
+                        info.append(
+                            "Data Instagram lama dibersihkan: "
+                            f"{bersih['terhapus']} cookie IG "
+                            f"terhapus, {bersih['tersisa']} "
+                            "tersisa.")
+                        if bersih["gagal"]:
                             info.append(
-                                "Data Instagram lama dibersihkan: "
-                                f"{bersih['terhapus']} cookie IG "
-                                f"terhapus, {bersih['tersisa']} "
-                                "tersisa.")
-                            if bersih["gagal"]:
-                                info.append(
-                                    "Sebagian bersih-bersih gagal "
-                                    f"({', '.join(bersih['gagal'])}); "
-                                    "bila halaman kena redirect "
-                                    "loop, SELESAI LOGIN & TUTUP "
-                                    "BROWSER lalu LOGIN IG MANUAL "
-                                    "lagi.")
-                            return {"ok": True,
-                                    "info": " ".join(info)}
-                    except Exception:
-                        pass
-                    # consent/redirect loop: ulangi bersih
-                    # menyeluruh + goto satu kali lagi, lalu stop.
+                                "Sebagian bersih-bersih gagal "
+                                f"({', '.join(bersih['gagal'])}).")
+                        return {"ok": True,
+                                "info": " ".join(info)}
+                    if loop:
+                        # Alamat ini muter: bersih total lagi
+                        # sebelum alamat cadangan berikutnya.
+                        perlu_bersih = True
                 info.append(
-                    "Halaman login Instagram masih kena redirect "
-                    "loop sesudah data dibersihkan menyeluruh "
-                    "dan dicoba lagi sekali "
+                    "Semua alamat masuk Instagram gagal "
+                    "menampilkan form login (kemungkinan "
+                    "consent redirect loop di browser Kernel) "
+                    f"sesudah data dibersihkan menyeluruh "
                     f"({bersih['terhapus']} cookie IG terhapus, "
-                    f"{bersih['tersisa']} tersisa); tap Reload "
-                    "di Live View, atau tutup browser lalu "
-                    "LOGIN IG MANUAL lagi.")
+                    f"{bersih['tersisa']} tersisa). Live View "
+                    "tetap dibuka: tap address bar di Live View "
+                    "lalu ketik m.instagram.com/accounts/login/ "
+                    "manual, atau SELESAI LOGIN & TUTUP BROWSER "
+                    "lalu coba LOGIN IG MANUAL lagi nanti.")
                 return {"ok": False, "info": " ".join(info)}
             finally:
                 try:
@@ -531,7 +621,8 @@ def _navigasi_login(session):
     except Exception:
         info.append(
             "Browser belum diarahkan otomatis ke halaman login; "
-            "buka instagram.com/accounts/login di tab Live View.")
+            "tap address bar di Live View lalu ketik "
+            "m.instagram.com/accounts/login/ manual.")
         return {"ok": False, "info": " ".join(info)}
 
 

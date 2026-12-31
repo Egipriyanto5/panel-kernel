@@ -290,7 +290,15 @@ class HalamanPalsu:
         self.url = url
 
     def content(self):
-        return "<html>login</html>"
+        return ('<html><input name="username">'
+                '<input type="password">'
+                '<button>Log in</button></html>')
+
+    def click(self, *a, **k):
+        urutan.append(("klik", a))
+
+    def fill(self, *a, **k):
+        urutan.append(("isi", a))
 
 
 class KonteksPalsu:
@@ -389,6 +397,9 @@ try:
         and urutan[-1] == ("goto", kb.IG_LOGIN_URL)
         and "1 cookie IG terhapus, 0 tersisa"
         in hasil_nav["info"]
+        and "www.instagram.com/accounts/login/"
+        in hasil_nav["info"]
+        and not [u for u in urutan if u[0] in ("klik", "isi")]
         and kb._jumlah_cookie_ig(ctx2) == 0)
     # Clear gagal total: tetap goto, info jujur, tidak loop.
     urutan.clear()
@@ -410,12 +421,53 @@ try:
                 "https://www.instagram.com/consent/"
                 "?flow=user_cookie_choice_v2"))
     hasil_nav = kb._navigasi_login({"websocketUrl": "wss://x"})
-    cek("consent loop: bersih+goto maks 2x, berhenti + angka",
+    cek("semua alamat loop: dicoba berurutan, pesan jujur + "
+        "saran m.instagram manual + angka",
         not hasil_nav["ok"]
-        and [u for u in urutan
-             if u == ("goto", kb.IG_LOGIN_URL)].__len__() == 2
-        and "redirect" in hasil_nav["info"]
-        and "tersisa" in hasil_nav["info"])
+        and [u[1] for u in urutan if u[0] == "goto"
+             and u[1] != "about:blank"]
+        == list(kb.IG_LOGIN_CANDIDATES)
+        and "Semua alamat masuk Instagram gagal"
+        in hasil_nav["info"]
+        and "m.instagram.com/accounts/login/ manual"
+        in hasil_nav["info"]
+        and "tersisa" in hasil_nav["info"]
+        and not [u for u in urutan if u[0] in ("klik", "isi")])
+    # Alamat pertama loop, kedua (m.instagram) form tampil:
+    # berhenti di kedua, tidak lanjut ke alamat berikutnya.
+    urutan.clear()
+    halaman = ctx2.pages[0]
+    def goto_cadangan(url, wait_until=None, timeout=None):
+        urutan.append(("goto", url))
+        halaman.url = ("https://www.instagram.com/consent/"
+                       "?flow=user_cookie_choice_v2"
+                       if "www.instagram.com" in url else url)
+    halaman.goto = goto_cadangan
+    hasil_nav = kb._navigasi_login({"websocketUrl": "wss://x"})
+    cek("www loop lalu m.instagram berhasil: berhenti di kedua",
+        hasil_nav["ok"]
+        and [u[1] for u in urutan if u[0] == "goto"
+             and u[1] != "about:blank"]
+        == list(kb.IG_LOGIN_CANDIDATES[:2])
+        and "m.instagram.com/accounts/login/"
+        in hasil_nav["info"]
+        and not [u for u in urutan if u[0] in ("klik", "isi")])
+    # Deteksi form dari DOM: password/username = form,
+    # tombol Log in saja = tombol, error redirect = loop.
+    class HalamanDom:
+        def __init__(self, isi, url="https://www.instagram.com/"):
+            self._isi, self.url = isi, url
+        def content(self):
+            return self._isi
+    cek("deteksi form/tombol/loop dari halaman",
+        kb._status_halaman_login(HalamanDom(
+            '<input type="password">')) == ("form", False)
+        and kb._status_halaman_login(HalamanDom(
+            '<button>Log in</button>')) == ("tombol", False)
+        and kb._status_halaman_login(HalamanDom(
+            'ERR_TOO_MANY_REDIRECTS')) == ("", True)
+        and kb._status_halaman_login(HalamanDom(
+            '<html>kosong</html>')) == ("", False))
 finally:
     if asli_modul is None:
         sys.modules.pop("playwright.sync_api", None)
