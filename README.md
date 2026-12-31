@@ -201,6 +201,32 @@ belum aktif live. Abaikan pembatasan IG, Upstash, dan Kernel
 sengaja tidak diterapkan. Detail + tabel perbandingan ada di
 LAPORAN-panel-kernel-v2.md.
 
+## Ikatan API key permanen
+
+Akun diikat sekali ke 1 API key Kernel, maks 5 akun/key termasuk
+berhenti/feedback/suspend/logout. Re-run, Jalan Ulang, restart
+panel, simpan Setting, dan update cookie tidak memindah key.
+Tidak ada rotate/fallback: key cap/error/hilang dari stok =
+akun menunggu dengan status jelas, tidak ambil jatah key lain.
+Semua key penuh 5 akun = akun baru belum terikat dan tidak jalan.
+Tambah key baru di Setting (kotak tambah, key lama tetap; ganti
+total hanya bila dicentang) lalu akun belum terikat otomatis
+terikat ke key longgar. Pindah key hanya manual per akun
+(tombol **PINDAH API KEY**, isi nomor tujuan, slot tujuan dicek
+<5, session lama dilepas, tercatat di Riwayat). Sesudah pindah,
+profil di org key baru kosong: akun login-manual harus
+**LOGIN IG MANUAL** lagi sebelum jalan.
+
+Saldo/pemakaian per API key tidak ditampilkan karena Kernel tidak
+menyediakannya. Tab Biaya Kernel menampilkan slot ikatan per key
+(n/5 + daftar akun) + status kredit/cap organisasi dari
+`GET /org/usage` (cache 5 menit, diambil di thread latar):
+credit balance nol + net spend >0 = kredit organisasi habis,
+spending cap reached / session baru 403 = cek cap/saldo,
+503 billing_unavailable = sementara tidak tersedia, bukan nol.
+Key asli tidak pernah tampil di dashboard/log/status; yang tampil
+hanya nomor slot + status organisasi.
+
 ## Login IG manual (Live View Kernel)
 
 Akun tanpa cookie/sessionid IG bisa login langsung di browser

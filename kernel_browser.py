@@ -95,7 +95,7 @@ def _profile_expired(pesan):
 
 
 def _key_habis_pesan(pesan, status_code=0):
-    """kredit|penuh|'' — key ini tidak bisa bikin browser lagi."""
+    """kredit|penuh|ditolak403|'' — key tidak bisa bikin browser."""
     t = str(pesan or "").lower()
     if "insufficient_plan" in t or "plan" in t and status_code == 403:
         return ""   # batas plan, bukan kredit habis/penuh
@@ -108,6 +108,10 @@ def _key_habis_pesan(pesan, status_code=0):
             "concurren", "too many browser", "browser limit",
             "maximum browser", "too many request", "rate limit")):
         return "penuh"
+    if status_code == 403:
+        # Cap tercapai = session baru 403 (docs spending caps).
+        # Bukan bukti trial habis: panel tandai cek cap/saldo.
+        return "ditolak403"
     return ""
 
 
@@ -158,6 +162,65 @@ def _pastikan_profile(api_key, nama_profile):
     if r.status_code in (408, 502, 503, 504):
         raise StageTimeout("create profile", f"HTTP {r.status_code}")
     raise KernelError(f"Kernel buat profile gagal: {pesan}")
+
+
+def org_usage(api_key):
+    """GET /org/usage: usage ORGANISASI key ini (bukan per key;
+    docs tidak menyediakan saldo/pemakaian per API key).
+    Return dict status organisasi, key asli tidak pernah keluar:
+    {status: ok|kredit_habis|cap|tidak_tersedia|error, info,
+     credit_balance, net_spend, cap_reached, as_of}."""
+    out = {"status": "error", "info": "", "credit_balance": None,
+           "net_spend": None, "cap_reached": False, "as_of": ""}
+    if not api_key:
+        out["info"] = "API key belum diisi"
+        return out
+    try:
+        r = requests.get(KERNEL_BASE + "/org/usage",
+                         headers=_headers(api_key), timeout=T_CREATE)
+    except requests.RequestException as e:
+        out["info"] = "usage organisasi tidak terjangkau: " + type(e).__name__
+        return out
+    try:
+        data = r.json()
+    except Exception:
+        data = {}
+    if r.status_code == 503 or (isinstance(data, dict)
+                                and data.get("code") == "billing_unavailable"):
+        out["status"] = "tidak_tersedia"
+        out["info"] = "usage sementara tidak tersedia (503 billing_unavailable), bukan saldo nol"
+        return out
+    if r.status_code >= 400 or not isinstance(data, dict):
+        out["info"] = ("usage organisasi ditolak HTTP "
+                       f"{r.status_code}: {_pesan_error(data, r.status_code)}")
+        return out
+    def _angka(*nama):
+        for n in nama:
+            v = data.get(n)
+            if v is not None:
+                try:
+                    return float(v)
+                except (TypeError, ValueError):
+                    pass
+        return None
+    out["credit_balance"] = _angka("credit_balance_usd", "credit_balance",
+                                   "credits_balance_usd", "balance_usd")
+    out["net_spend"] = _angka("net_spend_usd", "net_spend")
+    cap = data.get("spending_cap") or {}
+    out["cap_reached"] = bool(isinstance(cap, dict) and cap.get("reached"))
+    out["as_of"] = str(data.get("as_of") or "")[:40]
+    if out["cap_reached"]:
+        out["status"] = "cap"
+        out["info"] = "Cap organisasi tercapai — session baru ditolak 403"
+    elif (out["credit_balance"] is not None
+          and out["credit_balance"] <= 0
+          and (out["net_spend"] or 0) > 0):
+        out["status"] = "kredit_habis"
+        out["info"] = "Kredit organisasi habis (trial/kredit $5 habis)"
+    else:
+        out["status"] = "ok"
+        out["info"] = "Kredit organisasi masih ada"
+    return out
 
 
 def ensure_profile(api_key, account):
@@ -774,6 +837,8 @@ def create_session(api_key, account, settings, manual_login=False):
         kind = _key_habis_pesan(pesan, r.status_code)
         if kind:
             err = KernelError(
+                "Ditolak Kernel 403 — cek cap/saldo organisasi: " + pesan
+                if kind == "ditolak403" else
                 f"Kernel key {'kredit habis' if kind == 'kredit' else 'penuh (browser bersamaan)'}: {pesan}")
             err.key_habis = kind
             raise err

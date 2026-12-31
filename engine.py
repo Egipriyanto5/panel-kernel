@@ -26,6 +26,10 @@ Aturan aman yang dipertahankan (sederhana):
   tidak di-inject. Setting "Pakai cookie IG" ON mengembalikan
   perilaku lama: full cookie JSON di-inject SEKALI ke profile
   Kernel tetap per akun, sessionid TIDAK di-reinject tiap sesi
+- Ikatan API key PERMANEN per akun (maks 5/key termasuk tidak
+  aktif): re-run/restart/update cookie/simpan Setting tidak
+  memindah key, tanpa rotate/fallback; key terikat hilang dari
+  stok = akun menunggu. Pindah hanya manual PINDAH API KEY.
 - pending task yang kliknya uncertain tidak pernah diklik ulang
 - Auto WD > $0.10: intent disimpan sebelum POST, status unknown
   tidak pernah di-submit ulang
@@ -1972,6 +1976,7 @@ class Engine:
         self._key_reservasi = {}
         self._key_habis = set()       # kid kredit habis
         self._key_penuh_until = {}    # kid -> penuh sementara
+        self._org_usage_cache = {}    # kid -> (ts, dict) cache 5 mnt
         self.wd_lock = threading.Lock()
         with self.store.lock:
             self.ikat_semua_akun()
@@ -2027,29 +2032,96 @@ class Engine:
         return min(calon, key=lambda k: hitung.get(kernel_key_id(k), 0))
 
     def ikat_akun_key(self, a, paksa_baru=False):
-        """Ikat akun ke satu API key tetap. Return api_key atau "".
+        """Ikat akun ke satu API key PERMANEN. Return api_key/"".
 
-        Ikatan lama yang key-nya masih ada TIDAK pernah diganti
-        diam-diam. Key baru hanya dipilih untuk akun belum terikat
-        (atau paksa_baru saat key lama sudah dihapus dari stok),
-        maks 5 akun per key."""
-        lama = self._key_terikat(a)
-        if lama and not paksa_baru:
-            return lama
+        Sekali terikat tidak pernah pindah diam-diam: re-run,
+        restart, update cookie, key cap/error/HILANG dari stok =
+        akun menunggu di ikatannya, TIDAK ambil jatah key lain.
+        Key baru hanya untuk akun yang belum pernah terikat
+        (kernel_key_id kosong), maks 5 akun/key. Pindah hanya
+        manual lewat pindah_key_manual(). paksa_baru diabaikan
+        (kompatibilitas pemanggil lama)."""
+        if str(a.get("kernel_key_id") or ""):
+            return self._key_terikat(a)  # "" bila key hilang: menunggu
         key = self._pilih_key_baru(a.get("nama") or "")
         if not key:
-            if paksa_baru:
-                a["kernel_key_id"] = ""
-                a["kernel_session_id"] = ""
-                a["kernel_profile_ready"] = False
             return ""
-        if a.get("kernel_key_id") != kernel_key_id(key):
-            # Org key berubah: session/profile lama tidak berlaku.
-            a["kernel_session_id"] = ""
-            a["kernel_last_session_id"] = ""
-            a["kernel_profile_ready"] = False
+        a["kernel_session_id"] = ""
+        a["kernel_last_session_id"] = ""
+        a["kernel_profile_ready"] = False
         a["kernel_key_id"] = kernel_key_id(key)
         return key
+
+    def pindah_key_manual(self, nama, slot):
+        """Pindah ikatan MANUAL per akun (satu-satunya jalan pindah).
+        Cek slot tujuan <5, catat riwayat, session lama dilepas."""
+        a = self.store.find(nama)
+        if a is None:
+            return "Akun tidak ketemu."
+        if nama in self.manual_mode:
+            return (f"[{nama}] Mode manual — login IG: tekan "
+                    "SELESAI LOGIN & TUTUP BROWSER dulu, baru "
+                    "PINDAH API KEY.")
+        keys = kernel_keys(self.store.settings)
+        try:
+            slot = int(slot)
+        except (TypeError, ValueError):
+            slot = 0
+        if slot < 1 or slot > len(keys):
+            return f"API key #{slot} tidak ada (stok {len(keys)} key)."
+        tujuan = keys[slot - 1]
+        if kernel_key_id(tujuan) == str(a.get("kernel_key_id") or ""):
+            return f"[{nama}] sudah terikat API key #{slot}."
+        hitung = self._hitung_ikatan(kecuali=nama)
+        if hitung.get(kernel_key_id(tujuan), 0) >= KERNEL_PER_KEY:
+            return (f"API key #{slot} penuh "
+                    f"({hitung[kernel_key_id(tujuan)]}/5) — akun tidak dipindah.")
+        lama_slot = next((i + 1 for i, k in enumerate(keys)
+                          if kernel_key_id(k) == a.get("kernel_key_id")), 0)
+        self.stop(nama)
+        self._lepas_session_akun(nama, paksa=True)
+        with self.store.lock:
+            a["kernel_key_id"] = kernel_key_id(tujuan)
+            a["kernel_profile_ready"] = False
+            # Profil Kernel ada di org key LAMA: org baru
+            # kosong, login manual lama tidak berlaku di sana.
+            login_manual_lama = bool(a.get("ig_login_manual"))
+            a["ig_login_manual"] = False
+            self.store.save()
+        self.store.log(
+            f"[{nama}] ikatan API key dipindah manual "
+            f"#{lama_slot or '?'} -> #{slot}.", "sistem", nama)
+        return (f"[{nama}] sekarang terikat permanen API key "
+                f"#{slot}."
+                + (" Profil org baru kosong — LOGIN IG MANUAL "
+                   "lagi di kartu akun sebelum jalan."
+                   if login_manual_lama else ""))
+
+    def status_org_key(self, api_key):
+        """Status kredit/cap ORGANISASI key ini, cache 5 menit.
+        Bukan saldo per API key (docs tidak menyediakannya)."""
+        kid = kernel_key_id(api_key)
+        now = time.time()
+        ts, hasil = self._org_usage_cache.get(kid, (0, None))
+        if hasil is not None and now - ts < 300:
+            return hasil
+        if hasil is None or now - ts >= 300:
+            # Ambil di thread latar: poll status tidak menunggu HTTP.
+            self._org_usage_cache[kid] = (now, hasil or {
+                "status": "memeriksa", "info": "memeriksa kredit organisasi…",
+                "credit_balance": None, "net_spend": None,
+                "cap_reached": False, "as_of": ""})
+            def _ambil():
+                try:
+                    import kernel_browser
+                    h = kernel_browser.org_usage(api_key)
+                except Exception as e:
+                    h = {"status": "error", "info": type(e).__name__,
+                         "credit_balance": None, "net_spend": None,
+                         "cap_reached": False, "as_of": ""}
+                self._org_usage_cache[kid] = (time.time(), h)
+            threading.Thread(target=_ambil, daemon=True).start()
+        return self._org_usage_cache[kid][1]
 
     def ikat_semua_akun(self):
         """Migrasi/import/setting: ikat akun belum terikat maks
@@ -2058,8 +2130,7 @@ class Engine:
         for a in self.store.accounts:
             if self._key_terikat(a):
                 terikat += 1
-            elif self.ikat_akun_key(a, paksa_baru=bool(
-                    a.get("kernel_key_id"))):
+            elif self.ikat_akun_key(a):
                 terikat += 1
             else:
                 belum += 1
@@ -2067,11 +2138,12 @@ class Engine:
 
     def refresh_semaphore(self):
         # Objek semaphore TIDAK diganti (lihat _SemaphoreParalel).
-        # Stok key mungkin ditambah/diganti: bersihkan tanda habis,
-        # ikat akun yang belum terikat / key lamanya sudah dihapus
-        # (maks 5/key). Akun yang key-nya masih ada tidak dipindah.
+        # Stok key mungkin ditambah: bersihkan tanda habis, ikat
+        # akun yang BELUM pernah terikat saja. Akun terikat tidak
+        # pernah dipindah, termasuk key-nya hilang dari stok.
         self._key_habis = set()
         self._key_penuh_until = {}
+        self._org_usage_cache = {}
         with self.store.lock:
             lama = {a["nama"]: a.get("kernel_key_id") or ""
                     for a in self.store.accounts}
@@ -2108,9 +2180,7 @@ class Engine:
         if a is None:
             return ""
         with self.store.lock:
-            key = self.ikat_akun_key(
-                a, paksa_baru=bool(a.get("kernel_key_id")
-                                   and not self._key_terikat(a)))
+            key = self.ikat_akun_key(a)
             if key:
                 self.store.save()
         if not key or kernel_key_id(key) in self._key_habis:
@@ -2171,8 +2241,9 @@ class Engine:
             return
         kid = kernel_key_id(api_key)
         with self.key_lock:
-            if kind == "kredit":
+            if kind in ("kredit", "ditolak403"):
                 self._key_habis.add(kid)
+                self._org_usage_cache.pop(kid, None)
             else:
                 self._key_penuh_until[kid] = time.time() + 60
 
@@ -2185,11 +2256,18 @@ class Engine:
         Return (hasil, api_key)."""
         api_key = self.acquire_key_akun(nama, stop)
         if not api_key:
+            hilang = bool(str(a.get("kernel_key_id") or "")
+                          and not self._key_terikat(a))
             return ({"status": "key_habis", "key_habis": "kredit",
-                     "info": "akun belum terikat API key Kernel / "
-                             "semua key sudah 5 akun / key terikat "
-                             "kredit habis — tambah API key baru di "
-                             "Setting, tugas tidak di-skip",
+                     "info": ("API key terikat akun ini hilang dari "
+                              "stok — akun menunggu, tidak ambil "
+                              "jatah key lain; tambah key itu lagi "
+                              "atau pindah manual per akun"
+                              if hilang else
+                              "akun belum terikat API key Kernel / "
+                              "semua key sudah 5 akun / key terikat "
+                              "kredit habis — tambah API key baru di "
+                              "Setting, tugas tidak di-skip"),
                      "clicked": False, "attempts": 0,
                      "sessions_created": 0, "session_alive": False},
                     "")
@@ -2202,7 +2280,7 @@ class Engine:
             self._tandai_key(api_key, kind)
             self.store.log(
                 f"[{nama}] API key tetap akun ini "
-                f"{'kredit habis' if kind == 'kredit' else 'penuh'} — "
+                f"{'kredit habis' if kind == 'kredit' else 'ditolak 403, cek cap/saldo organisasi' if kind == 'ditolak403' else 'penuh'} — "
                 "tidak rotate ke key lain, tambah/ganti key di "
                 "Setting; tugas tidak di-skip/diblokir.",
                 "error", nama)
@@ -2434,7 +2512,9 @@ class Engine:
             # 5 akun/key, penuh = minta API key baru, tidak
             # diam-diam memakai key lain di luar ikatan.
             calon_key = ""
-            if a is not None and self._key_terikat(a):
+            if a is not None and str(a.get("kernel_key_id") or ""):
+                # Sudah terikat permanen (update cookie tidak
+                # memindah); key hilang = calon kosong, menunggu.
                 calon_key = self._key_terikat(a)
             else:
                 calon_key = self._pilih_key_baru(nama)
@@ -2538,10 +2618,19 @@ class Engine:
             return {"pesan": "Akun tidak ketemu.", "live_view_url": ""}
         api_key = self._key_terikat(a)
         if not api_key:
-            return {"pesan": (f"[{nama}] belum terikat API key Kernel "
-                              "yang ada di stok — tambah API key di "
-                              "Setting / jalankan akun sekali supaya "
-                              "terikat, session manual tidak dibuat."),
+            hilang = bool(str(a.get("kernel_key_id") or ""))
+            return {"pesan": (f"[{nama}] API key terikat akun ini "
+                              "hilang dari stok — akun menunggu, "
+                              "tidak ambil jatah key lain; tambah "
+                              "key itu lagi di Setting atau PINDAH "
+                              "API KEY per akun, session manual "
+                              "tidak dibuat."
+                              if hilang else
+                              f"[{nama}] belum terikat API key "
+                              "Kernel (semua key penuh 5 akun / "
+                              "stok kosong) — tambah API key baru "
+                              "di Setting, session manual tidak "
+                              "dibuat."),
                     "live_view_url": ""}
         self.manual_mode.add(nama)
         self.manual_sejak.setdefault(nama, time.time())
@@ -3221,7 +3310,7 @@ class Engine:
         elif hasil.get("session_id"):
             a["kernel_session_id"] = str(hasil["session_id"])[:80]
             a["kernel_last_session_id"] = a["kernel_session_id"]
-            if api_key:
+            if api_key and not str(a.get("kernel_key_id") or ""):
                 a["kernel_key_id"] = kernel_key_id(api_key)
         # Session idle dipakai ulang bukan session baru: hitung
         # hanya yang benar-benar dibuat (sessions_created).
@@ -3780,8 +3869,11 @@ class Engine:
             return True
         if not api_key_awal:
             self._set_status(nama, "key habis",
-                             "semua API key Kernel kredit habis / "
-                             "belum diisi, tambah key di Setting")
+                             "belum terikat API key / key terikat "
+                             "hilang dari stok / semua key penuh "
+                             "5 akun / kredit habis — tambah key "
+                             "baru di Setting atau PINDAH API KEY "
+                             "per akun, akun tidak jalan")
             return False
         if not self._proxy_sehat(a):
             self._parkir(a, "proxy_failed",
@@ -4228,6 +4320,9 @@ class Engine:
                 "kernel_last_session_id": a.get(
                     "kernel_last_session_id") or "",
                 "kernel_key_terikat": bool(a.get("kernel_key_id")),
+                "kernel_key_hilang": bool(
+                    str(a.get("kernel_key_id") or "")
+                    and not self._key_terikat(a)),
                 "kernel_key_slot": next(
                     (i + 1 for i, k in enumerate(kernel_keys(
                         self.store.settings))
@@ -4291,8 +4386,21 @@ class Engine:
             # per akun, tampil sebagai countdown di kartu akunnya.
             "surfing_aktif": bool(self.store.settings.get("surfing_aktif")),
         }
+        slot_key = []
+        for i, k in enumerate(kernel_keys(self.store.settings)):
+            kid = kernel_key_id(k)
+            terikat = [x["nama"] for x in akun
+                       if x["kernel_key_slot"] == i + 1]
+            org = self.status_org_key(k)
+            slot_key.append({
+                "slot": i + 1, "terisi": len(terikat),
+                "maks": KERNEL_PER_KEY, "akun": terikat,
+                "org_status": org.get("status") or "error",
+                "org_info": org.get("info") or "",
+                "org_as_of": org.get("as_of") or ""})
         return {"settings": public_settings(self.store.settings),
                 "stats": stats, "accounts": akun,
+                "kernel_key_slots": slot_key,
                 "wd_log": list(reversed(self.store.wd_log[-100:])),
                 "events": list(reversed(self.store.events[-500:])),
                 "now": now}

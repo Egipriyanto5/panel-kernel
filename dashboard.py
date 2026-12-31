@@ -55,6 +55,8 @@ input,textarea,select{background:var(--panel2);color:var(--txt);border:1px solid
 .st{font-size:11px;border-radius:99px;padding:2px 9px;border:1px solid var(--line);color:var(--mut)}
 .st.ok{color:var(--grn)}.st.warn{color:var(--amber)}.st.bad{color:#fecdd3}
 .status{color:var(--mut);font-size:13px;margin:8px 0}.warn{color:var(--amber);font-size:13px}
+.ikat{margin:8px 0;padding:8px 10px;border:1px solid rgba(52,211,153,.45);border-radius:10px;color:var(--grn);font-size:13px;font-weight:700}
+.ikat.belum{border-color:var(--line);color:var(--amber)}
 .bar{height:7px;background:var(--panel2);border-radius:99px;overflow:hidden;margin:6px 0 10px}
 .bar i{display:block;height:100%;background:var(--grn)}
 .boxes{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
@@ -136,6 +138,7 @@ async function loginManual(nama){
    +". Tap LOGIN IG MANUAL lagi.";}
  liveViewProses[nama]=false;
  await muat(true);gambar(true);}
+async function pindahKey(nama){const slot=prompt("Pindah ikatan "+nama+" ke API key nomor berapa? (manual, slot tujuan dicek <5)");if(!slot)return;if(!confirm("Pindah "+nama+" ke API key #"+slot+"? Session lama dilepas, profil org baru kosong (login manual lagi bila perlu)."))return;const j=await api("/api/aksi",{aksi:"pindah_key",nama:nama,slot:slot});muat(true);}
 async function aksi(a,nama){const j=await api("/api/aksi",{aksi:a,nama:nama||""});
  if(a==="selesai_login"||a==="selesai_login_paksa"){
   delete liveViewSiap[nama];delete liveViewError[nama];}
@@ -156,6 +159,7 @@ function kartu(a){
  return `<div class="card"><span class="sal"><span data-saldo-akun="${esc(a.nama)}">$${a.balance>=0?a.balance.toFixed(4):"-"}</span><div class="kecil">saldo</div></span>
  <div class="nama">${esc(a.nama)}</div>
  <span class="st ${kelasSt(a)}">● ${esc(a.status)}${a.running?" · jalan":""}</span>
+ <div class="ikat ${a.kernel_key_slot?"":"belum"}">${a.kernel_key_slot?"🔒 API key #"+a.kernel_key_slot+" · terikat permanen":a.kernel_key_hilang?"⚠ API key terikat hilang dari stok — akun menunggu, tambah key itu lagi atau PINDAH API KEY":"⚠ Belum terikat API key — tambah key"}</div>
  <div class="status">Target ${esc(a.target)} · jam ini ${a.jam_ini}/${data.settings.max_jam||"∞"}</div>
  <div>Tugas 24 jam ${a.hari_ini}/${max||"∞"}${max?" ("+Math.round(pct)+"%)":""}</div>
  <div class="bar"><i style="width:${pct}%"></i></div>
@@ -166,7 +170,7 @@ function kartu(a){
  <div class="box"><div class="k">Follow / Like hari ini</div><b>${a.follow_hari_ini||0} / ${a.like_hari_ini||0}</b></div>
  <div class="box"><div class="k">Kuota</div><b>${a.kuota===null||a.kuota===undefined?"mati":a.kuota}</b></div></div>
  ${a.rest_sisa_detik?`<div class="warn">Istirahat sisa ${Math.floor(a.rest_sisa_detik/3600)}j ${Math.floor(a.rest_sisa_detik%3600/60)}m</div>`:""}
- <div class="kecil" style="margin-top:8px">Profile Kernel ${a.profile_set?"tersimpan":"belum"} · cookie IG ${!data.settings.pakai_cookie_ig?(a.ig_login_manual?"MATI, login manual profil Kernel":"MATI, belum login manual"):a.ig_full_cookie?("full "+a.ig_cookie_count):a.ig_login_manual?"login manual profil Kernel":"sessionid saja"} · proxy ${a.proxy_gagal?'<b style="color:var(--red)">PROXY GAGAL</b>':a.proxy_cek_ok?("OK"+(a.proxy_ip?" exit "+esc(a.proxy_ip):"")):a.proxy_on?"nyala (rotate, belum dicek)":"MATI (tanpa proxy)"}${a.proxy_cek_time?" · cek "+new Date(a.proxy_cek_time*1000).toLocaleString("id-ID"):""}${a.proxy_cek_error?" · "+esc(a.proxy_cek_error):""} · session Kernel tetap ${a.kernel_sessions} dibuat · API key ${a.kernel_key_slot?"#"+a.kernel_key_slot:"belum terikat — tambah key"} · credits ${a.kernel_credits}${a.kernel_last_session_id?" · sesi terakhir "+esc(a.kernel_last_session_id):""}</div>
+ <div class="kecil" style="margin-top:8px">Profile Kernel ${a.profile_set?"tersimpan":"belum"} · cookie IG ${!data.settings.pakai_cookie_ig?(a.ig_login_manual?"MATI, login manual profil Kernel":"MATI, belum login manual"):a.ig_full_cookie?("full "+a.ig_cookie_count):a.ig_login_manual?"login manual profil Kernel":"sessionid saja"} · proxy ${a.proxy_gagal?'<b style="color:var(--red)">PROXY GAGAL</b>':a.proxy_cek_ok?("OK"+(a.proxy_ip?" exit "+esc(a.proxy_ip):"")):a.proxy_on?"nyala (rotate, belum dicek)":"MATI (tanpa proxy)"}${a.proxy_cek_time?" · cek "+new Date(a.proxy_cek_time*1000).toLocaleString("id-ID"):""}${a.proxy_cek_error?" · "+esc(a.proxy_cek_error):""} · session Kernel tetap ${a.kernel_sessions} dibuat · API key ${a.kernel_key_slot?"#"+a.kernel_key_slot:a.kernel_key_hilang?"terikat tapi hilang dari stok (menunggu)":"belum terikat — tambah key"} · credits ${a.kernel_credits}${a.kernel_last_session_id?" · sesi terakhir "+esc(a.kernel_last_session_id):""}</div>
  ${a.info?`<div class="warn">! ${esc(a.info)}${a.wake_at&&a.wake_at>Date.now()/1000?`<span data-wake="${a.wake_at}">${sisaDetik(a.wake_at)}</span>`:sisa(a.feedback_until||a.rest_until)}</div>`:""}
  ${a.pending_uncertain?`<div class="warn">! Klik-uncertain lama: tugas diblokir, akun lanjut tugas lain.</div>`:""}
  ${a.manual_mode?`<div class="warn">🖐 Mode manual — login IG: browser manual sudah terbuka ${Math.floor((a.manual_detik||0)/60)} menit. Worker akun ini pause. Sesudah login, tekan SELESAI LOGIN &amp; TUTUP BROWSER supaya browser ditutup dan tidak makan biaya. Menutup tab Live View saja TIDAK mengakhiri mode manual.</div>`:""}
@@ -191,6 +195,7 @@ function kartu(a){
  <button onclick="if(confirm('Tarik saldo ${esc(a.nama)} sekarang?'))aksi('wd_manual','${esc(a.nama)}')">TARIK SALDO</button>
  <button onclick="aksi('cek_proxy','${esc(a.nama)}')">CEK PROXY</button>
  <button onclick="aksi('ganti_ip','${esc(a.nama)}')">GANTI IP</button>
+ <button onclick="pindahKey('${esc(a.nama)}')">PINDAH API KEY</button>
  <button onclick="aksi('reset','${esc(a.nama)}')">RESET PARKIR</button>
  <button onclick="if(confirm('Hapus ${esc(a.nama)}?'))aksi('hapus','${esc(a.nama)}')">HAPUS</button>
  </div></div>`;}
@@ -276,6 +281,25 @@ function tabRiwayat(){
   :"Tidak ada riwayat kategori ini."}</div>`;}
 function tabBiaya(){
  const st=data.stats,s=data.settings;
+ const stok=s.kernel_api_key_count||0;
+ const slotTerbesar=data.accounts.reduce((m,a)=>Math.max(m,a.kernel_key_slot||0),0);
+ const jumlahSlot=Math.max(stok,slotTerbesar);
+ const slot=Array.from({length:jumlahSlot},(_,i)=>{
+  const nomor=i+1;
+  const akun=data.accounts.filter(a=>a.kernel_key_slot===nomor);
+  const org=(data.kernel_key_slots||[]).find(k=>k.slot===nomor)||{};
+  return {nomor,akun,org};
+ });
+ const belum=data.accounts.filter(a=>!a.kernel_key_slot);
+ const slotHtml=jumlahSlot?`<h4>Slot ikatan API key (maks 5 akun/key)</h4>
+ <p class="kecil">Ikatan permanen: re-run, Jalan Ulang, restart panel, dan update cookie tidak memindah akun ke key lain. Tidak ada rotate/fallback. Akun feedback, suspend, logout, dan berhenti tetap memakan slot key terikatnya. Kredit organisasi dari /org/usage (status organisasi key itu, bukan saldo per API key — Kernel tidak menyediakan saldo per key).</p>
+ <table><tr><th>API key</th><th>Slot</th><th>Status</th><th>Kredit organisasi</th><th>Akun terikat</th></tr>
+ ${slot.map(k=>`<tr><td><b>API key #${k.nomor}</b></td><td>${k.akun.length}/5</td>
+ <td>${k.akun.length>=5?"Penuh":k.akun.length?"Terisi":"Kosong"}</td>
+ <td>${esc(k.org.org_info||"memeriksa…")}</td>
+ <td>${k.akun.length?k.akun.map(a=>esc(a.nama)).join(", "):"-"}</td></tr>`).join("")}
+ </table>${belum.length?`<p class="warn">⚠ ${belum.length} akun belum terikat / key terikatnya hilang dari stok: ${belum.map(a=>esc(a.nama)).join(", ")}. Tambah API key baru atau PINDAH API KEY per akun; akun tidak mengambil slot key lain.</p>`:""}`
+ :`<p class="warn">⚠ API key Kernel belum diisi, jadi belum ada slot ikatan.</p>`;
  return `<div class="panel"><h3>Biaya Kernel (perkiraan)</h3>
  <div class="stats">
  <div class="stat"><div class="k">Total sesi Kernel</div><b>${st.kernel_sessions}</b></div>
@@ -289,8 +313,10 @@ function tabBiaya(){
  dibikin baru. Plan Free: kredit $5/bulan, 1 API key maks 5 akun. Angka pasti saldo/kredit ada di dashboard
  Kernel (dashboard.onkernel.com). Sisa perkiraan = saldo manual di
  Setting dikurangi credits tercatat sesudahnya.</p>
- <table><tr><th>Akun</th><th>Sesi</th><th>Estimasi $</th><th>Info terakhir</th></tr>
- ${data.accounts.map(a=>`<tr><td>${esc(a.nama)}</td><td>${a.kernel_sessions}</td>
+ ${slotHtml}
+ <h4>Pemakaian per akun</h4>
+ <table><tr><th>Akun</th><th>API key terikat</th><th>Sesi</th><th>Estimasi $</th><th>Info terakhir</th></tr>
+ ${data.accounts.map(a=>`<tr><td>${esc(a.nama)}</td><td>${a.kernel_key_slot?"🔒 #"+a.kernel_key_slot:a.kernel_key_hilang?"hilang dari stok":"belum terikat"}</td><td>${a.kernel_sessions}</td>
  <td>${a.kernel_credits}</td><td>${esc(a.kernel_last_info)}</td></tr>`).join("")}
  </table></div>`;}
 function num(id,label,val,min,max,step){return `<label>${label}</label>
@@ -305,7 +331,7 @@ function tabSetting(){
  <label>&lt;&lt;&lt; TAMBAH API KEY KERNEL BARU DI SINI, 1 KEY PER BARIS &gt;&gt;&gt; (stok sekarang ${s.kernel_api_key_count||0}, butuh minimal ${s.kernel_api_key_needed||1}; key lama tetap tersimpan, kosongkan kalau tidak nambah)</label>
  <textarea id="s_key" rows="5" autocomplete="off" placeholder="key-baru-1&#10;key-baru-2"></textarea>
  ${chk("s_key_ganti_total","Ganti total stok key (hapus key lama)",false)}
- <div class="kecil">1 API key Kernel maks 5 akun, terikat tetap (tidak rotate). Tambah akun langsung dibuatkan profile Kernel + API key-nya; semua key penuh 5 akun = tambah API key baru. Session browser tiap akun tetap itu-itu saja: antar tugas standby, tidak dihapus/dibikin baru.</div>
+ <div class="kecil">1 API key Kernel maks 5 akun, terikat permanen (tidak rotate/fallback; re-run, restart panel, dan update cookie tidak memindah akun). Tambah akun langsung dibuatkan profile Kernel + API key-nya; semua key penuh 5 akun = tambah API key baru. Session browser tiap akun tetap itu-itu saja: antar tugas standby, tidak dihapus/dibikin baru.</div>
  ${chk("s_proxy_bawaan","Proxy bawaan Kernel + challenge handling (kalau proxy sendiri mati)",s.kernel_proxy_bawaan)}
  <h4>Mode &amp; tugas</h4>
  ${sel("s_mode","Mode akun",s.mode_akun,[["satu","Satu akun"],["bergantian","Bergantian saat kuota habis"],["bersamaan","Semua bersamaan (paralel maks 50)"]])}
@@ -745,6 +771,8 @@ class Handler(BaseHTTPRequestHandler):
                       "reset": lambda: ENGINE.reset_parkir(nama),
                       "recheck": lambda: ENGINE.recheck_manual(nama),
                       "ganti_ip": lambda: ENGINE.ganti_ip(nama),
+                      "pindah_key": lambda: ENGINE.pindah_key_manual(
+                          nama, body.get("slot")),
                       "cek_proxy": lambda: ENGINE.cek_proxy(nama),
                       "cek_ig": lambda: ENGINE.recheck_manual(nama),
                       "login_ig_manual": lambda: ENGINE.login_ig_manual(nama),

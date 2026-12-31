@@ -892,9 +892,11 @@ def test_pending_penuh_cap_lanjut():
     a = e.add_account("akun_contoh", '[{"name":"token","value":"t"},'
                       '{"name":"kd","value":"k"}]', "123%3Adummy")
     a["account_id"] = 1
-    store.settings.update(tahan_tugas_detik=0, max_jam=25, max_hari=999, kernel_api_keys=["k"], proxy_on=False)
+    # Akun sudah terikat permanen key "dummy" saat ditambah:
+    # stok tidak diganti key lain (key hilang = akun menunggu).
+    store.settings.update(tahan_tugas_detik=0, max_jam=25, max_hari=999, kernel_api_keys=["dummy"], proxy_on=False)
     store.settings = eng.clean_settings(store.settings)
-    store.settings.update(kernel_api_keys=["k"], proxy_on=False)
+    store.settings.update(kernel_api_keys=["dummy"], proxy_on=False)
     cek("cap setting bebas 25/jam 999/hari diterima",
         store.settings["max_jam"] == 25
         and store.settings["max_hari"] == 999)
