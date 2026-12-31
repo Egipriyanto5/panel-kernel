@@ -65,9 +65,11 @@ try:
     sess = kb.create_session("key-dummy", dict(TANPA_COOKIE), SETTING,
                              manual_login=True)
     body = [j for u, j in panggilan if u.endswith("/browsers")][0]
-    cek("manual tanpa cookie membuat session headful start login",
+    cek("manual tanpa cookie: headful viewport mobile tanpa start_url",
         sess["id"] == "sess-manual" and body["headless"] is False
-        and body["start_url"] == kb.IG_LOGIN_URL
+        and "start_url" not in body
+        and body["viewport"] == {"width": 390, "height": 844,
+                                 "refresh_rate": 60}
         and body["profile"]["save_changes"] is True)
     # 3. Akun sudah login manual: tugas berikutnya tanpa cookie,
     #    session baru headless dari profil.
@@ -76,7 +78,8 @@ try:
                       dict(TANPA_COOKIE, ig_login_manual=True), SETTING)
     body = [j for u, j in panggilan if u.endswith("/browsers")][0]
     cek("sesudah login manual tugas tanpa cookie headless",
-        body["headless"] is True and "start_url" not in body)
+        body["headless"] is True and "start_url" not in body
+        and "viewport" not in body)
     # 4. URL live view scoped control + ttl.
     panggilan.clear()
     url = kb.buat_live_view_control("key-dummy", "sess-manual")
@@ -249,5 +252,136 @@ cek("tanpa URL: bukan sukses, pesan jelas, mode manual tetap",
 e.manual_mode.discard("manual1")
 e.manual_sejak.pop("manual1", None)
 a["kernel_session_id"] = ""
+
+# 13. Redirect loop consent: cookie IG lama dibersihkan SEBELUM
+#     goto login, cookie situs lain tidak ikut terhapus.
+urutan = []
+
+
+class CdpPalsu:
+    def send(self, metode, params):
+        urutan.append(("hapus", metode, params["name"],
+                       params["domain"]))
+
+    def detach(self):
+        pass
+
+
+class HalamanPalsu:
+    url = "about:blank"
+
+    def goto(self, url, wait_until=None, timeout=None):
+        urutan.append(("goto", url))
+        self.url = url
+
+
+class KonteksPalsu:
+    def __init__(self, cookies, gagal=False):
+        self._cookies, self.gagal = cookies, gagal
+        self.pages = [HalamanPalsu()]
+
+    def cookies(self):
+        return list(self._cookies)
+
+    def new_cdp_session(self, page):
+        if self.gagal:
+            raise RuntimeError("cdp gagal")
+        return CdpPalsu()
+
+    def clear_cookies(self, name=None, domain=None, path=None):
+        if self.gagal:
+            raise RuntimeError("clear gagal")
+        urutan.append(("hapus", "clear_cookies", name, domain))
+
+
+ctx = KonteksPalsu([
+    {"name": "sessionid", "domain": ".instagram.com", "path": "/"},
+    {"name": "ig_did", "domain": "www.instagram.com", "path": "/"},
+    {"name": "lain", "domain": ".pr.social", "path": "/"},
+    {"name": "mirip", "domain": ".bukaninstagram.com",
+     "path": "/"}])
+n = kb._hapus_cookie_ig(ctx, ctx.pages[0])
+cek("clear hanya cookie instagram.com + subdomain",
+    n == 2 and [u[2] for u in urutan] == ["sessionid", "ig_did"]
+    and all(u[1] == "Network.deleteCookies" for u in urutan))
+
+# _navigasi_login utuh dengan Playwright palsu: urutan
+# hapus cookie dulu, baru goto login.
+import types
+urutan.clear()
+ctx2 = KonteksPalsu([
+    {"name": "sessionid", "domain": ".instagram.com",
+     "path": "/"}])
+
+
+class BrowserPalsu:
+    contexts = [ctx2]
+
+    def close(self):
+        pass
+
+
+class PwPalsu:
+    chromium = types.SimpleNamespace(
+        connect_over_cdp=lambda url, timeout=None: BrowserPalsu())
+
+    def stop(self):
+        pass
+
+
+modul_palsu = types.ModuleType("playwright.sync_api")
+modul_palsu.sync_playwright = lambda: types.SimpleNamespace(
+    start=lambda: PwPalsu())
+asli_modul = sys.modules.get("playwright.sync_api")
+sys.modules["playwright.sync_api"] = modul_palsu
+try:
+    hasil_nav = kb._navigasi_login({"websocketUrl": "wss://x"})
+    cek("navigasi manual: clear cookie IG sebelum goto login",
+        hasil_nav["ok"] and urutan[0][0] == "hapus"
+        and urutan[-1] == ("goto", kb.IG_LOGIN_URL))
+    # Clear gagal total: tetap goto, info jujur, tidak loop.
+    urutan.clear()
+    ctx2.gagal = True
+    hasil_nav = kb._navigasi_login({"websocketUrl": "wss://x"})
+    cek("clear gagal: tetap goto login + pesan jujur",
+        hasil_nav["ok"]
+        and "gagal dibersihkan" in hasil_nav["info"]
+        and ("goto", kb.IG_LOGIN_URL) in urutan)
+    # Consent loop terus: clear+goto maks 2x, lalu berhenti.
+    urutan.clear()
+    ctx2.gagal = False
+    ctx2.pages[0].goto = lambda url, wait_until=None, timeout=None: (
+        urutan.append(("goto", url)),
+        setattr(ctx2.pages[0], "url",
+                "https://www.instagram.com/consent/"
+                "?flow=user_cookie_choice_v2"))
+    hasil_nav = kb._navigasi_login({"websocketUrl": "wss://x"})
+    cek("consent loop: coba lagi sekali saja lalu berhenti",
+        not hasil_nav["ok"]
+        and [u for u in urutan if u[0] == "goto"].__len__() == 2
+        and "redirect" in hasil_nav["info"])
+finally:
+    if asli_modul is None:
+        sys.modules.pop("playwright.sync_api", None)
+    else:
+        sys.modules["playwright.sync_api"] = asli_modul
+
+# Info navigasi (mis. clear gagal) sampai ke hasil session
+# manual baru, Live View tetap dikembalikan.
+hasil = kb.manual_login_session(
+    "key-dummy", dict(TANPA_COOKIE), SETTING,
+    _deps={
+        "create_session": lambda k, a, s, manual_login=False: {
+            "id": "sess-baru2", "_created": True,
+            "live_view_url": "https://live.contoh/asal2"},
+        "buat_live_view_control": lambda k, s:
+            "https://live.contoh/control2",
+        "navigasi_login": lambda s: {
+            "ok": True,
+            "info": "Cookie Instagram lama gagal dibersihkan."},
+    })
+cek("info clear gagal sampai panel, Live View tetap dibuka",
+    hasil["live_view_url"].endswith("control2")
+    and "gagal dibersihkan" in hasil["info"])
 
 print(f"\n{LULUS} test login manual lulus, 0 gagal.")

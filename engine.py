@@ -1300,7 +1300,7 @@ def kernel_profile_name(account):
 
 
 def kernel_payload(account, settings, api_key="", proxy_id="",
-                   headful=False, start_url=""):
+                   headful=False, start_url="", viewport=None):
     """Body POST /browsers (api.onkernel.com, docs kernel.sh).
 
     headless, profile per akun save_changes=True. Session akun
@@ -1327,6 +1327,10 @@ def kernel_payload(account, settings, api_key="", proxy_id="",
     }
     if start_url:
         body["start_url"] = start_url
+    if viewport:
+        # Docs Kernel Viewports: viewport {width,height,
+        # refresh_rate}; preset Mobile 390x844@60 didukung.
+        body["viewport"] = dict(viewport)
     if settings.get("proxy_on"):
         if proxy_id:
             body["proxy"] = {"id": proxy_id}

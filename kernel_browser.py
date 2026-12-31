@@ -321,9 +321,63 @@ def delete_session_terverifikasi(api_key, session_id):
     return False
 
 
+def _domain_ig(domain):
+    d = str(domain or "").strip().lower().lstrip(".")
+    return d == "instagram.com" or d.endswith(".instagram.com")
+
+
+def _hapus_cookie_ig(context, page):
+    """Hapus HANYA cookie instagram.com + subdomain dari
+    context akun ini (cookie lama bikin consent redirect loop
+    ERR_TOO_MANY_REDIRECTS). Cookie situs lain tidak disentuh,
+    profil Kernel tidak dihapus. Return jumlah terhapus;
+    lempar exception bila gagal."""
+    semua = context.cookies() or []
+    target = [c for c in semua if _domain_ig(c.get("domain"))]
+    if not target:
+        return 0
+    cdp = None
+    try:
+        cdp = context.new_cdp_session(page)
+        for c in target:
+            cdp.send("Network.deleteCookies", {
+                "name": c["name"],
+                "domain": c.get("domain") or ".instagram.com",
+                "path": c.get("path") or "/"})
+    except Exception:
+        # Fallback Playwright clear_cookies per cookie IG saja.
+        for c in target:
+            context.clear_cookies(
+                name=c["name"],
+                domain=c.get("domain") or ".instagram.com",
+                path=c.get("path") or "/")
+    finally:
+        if cdp is not None:
+            try:
+                cdp.detach()
+            except Exception:
+                pass
+    return len(target)
+
+
+def _goto_login(page):
+    """Goto login IG; False bila consent/redirect loop."""
+    page.goto(IG_LOGIN_URL, wait_until="commit",
+              timeout=T_GOTO_MS)
+    url = str(getattr(page, "url", "") or "")
+    return "/consent/" not in url \
+        and "user_cookie_choice" not in url
+
+
 def _navigasi_login(session):
-    """Arahkan session lama ke halaman login IG lewat CDP.
-    Best-effort: False bila gagal (Live View tetap dibuka)."""
+    """Bersihkan cookie IG lama lalu arahkan ke login IG.
+
+    Return {ok, info}. Cookie dibersihkan SEBELUM goto supaya
+    consent redirect loop hilang. Gagal clear / goto tetap
+    membuka Live View dengan pesan jujur di info. Redirect
+    loop sesudah goto pertama: clear + goto sekali lagi saja,
+    tidak loop tanpa batas."""
+    info = []
     try:
         from playwright.sync_api import sync_playwright
         pw = sync_playwright().start()
@@ -335,9 +389,32 @@ def _navigasi_login(session):
                            else browser.new_context())
                 page = (context.pages[0] if context.pages
                         else context.new_page())
-                page.goto(IG_LOGIN_URL, wait_until="commit",
-                          timeout=T_GOTO_MS)
-                return True
+                for percobaan in range(2):
+                    try:
+                        _hapus_cookie_ig(context, page)
+                    except Exception:
+                        if not info:
+                            info.append(
+                                "Cookie Instagram lama gagal "
+                                "dibersihkan; bila halaman kena "
+                                "redirect loop, tap Reload di "
+                                "Live View atau SELESAI LOGIN & "
+                                "TUTUP BROWSER lalu LOGIN IG "
+                                "MANUAL lagi.")
+                    try:
+                        if _goto_login(page):
+                            return {"ok": True,
+                                    "info": " ".join(info)}
+                    except Exception:
+                        pass
+                    # consent/redirect loop: ulangi clear+goto
+                    # satu kali lagi (percobaan kedua), lalu stop.
+                info.append(
+                    "Halaman login Instagram masih kena redirect "
+                    "loop sesudah cookie dibersihkan dan dicoba "
+                    "lagi sekali; tap Reload di Live View, atau "
+                    "tutup browser lalu LOGIN IG MANUAL lagi.")
+                return {"ok": False, "info": " ".join(info)}
             finally:
                 try:
                     browser.close()
@@ -349,7 +426,22 @@ def _navigasi_login(session):
             except Exception:
                 pass
     except Exception:
-        return False
+        info.append(
+            "Browser belum diarahkan otomatis ke halaman login; "
+            "buka instagram.com/accounts/login di tab Live View.")
+        return {"ok": False, "info": " ".join(info)}
+
+
+def _hasil_navigasi(hasil):
+    """Normalisasi hasil navigasi_login (dict baru / bool lama)."""
+    if isinstance(hasil, dict):
+        return bool(hasil.get("ok")), str(hasil.get("info") or "")
+    if hasil:
+        return True, ""
+    return False, ("Browser belum diarahkan otomatis ke "
+                   "halaman login; buka "
+                   "instagram.com/accounts/login di tab "
+                   "Live View.")
 
 
 def manual_login_session(api_key, account, settings, _deps=None):
@@ -385,19 +477,14 @@ def manual_login_session(api_key, account, settings, _deps=None):
         if session is not None:
             url = buat_url(api_key, session.get("id") or sid_lama)
             if url:
-                ok = False
                 try:
-                    ok = bool(navigasi(session))
+                    ok, info = _hasil_navigasi(navigasi(session))
                 except Exception:
-                    ok = False
+                    ok, info = _hasil_navigasi(False)
                 return {"session_id": session.get("id") or sid_lama,
                         "live_view_url": url, "reused": True,
                         "sessions_created": 0,
-                        "info": ("" if ok else
-                                 "Browser belum diarahkan otomatis "
-                                 "ke halaman login; buka "
-                                 "instagram.com/accounts/login di "
-                                 "tab Live View.")}
+                        "info": info}
             # Live View control tidak bisa dibuat (session lama
             # headless): hapus session itu, profil tetap, buat
             # session headful baru di bawah.
@@ -414,10 +501,16 @@ def manual_login_session(api_key, account, settings, _deps=None):
         raise KernelError(
             "Kernel tidak memberi URL Live View untuk session "
             "manual ini — coba lagi")
+    # Clear cookie IG lama + goto login sesudah session dibuat
+    # (bukan start_url: cookie profil harus bersih dulu).
+    try:
+        ok, info = _hasil_navigasi(navigasi(session))
+    except Exception:
+        ok, info = _hasil_navigasi(False)
     return {"session_id": session.get("id") or "",
             "live_view_url": url, "reused": False,
             "sessions_created": 1 if session.get("_created", True)
-            else 0, "info": ""}
+            else 0, "info": info}
 
 
 def create_session(api_key, account, settings, manual_login=False):
@@ -442,7 +535,13 @@ def create_session(api_key, account, settings, manual_login=False):
         body = kernel_payload(
             account, settings, api_key, proxy_id=proxy_id,
             headful=manual_login,
-            start_url=IG_LOGIN_URL if manual_login else "")
+            # Manual: tanpa start_url, cookie IG dibersihkan
+            # dulu via CDP baru goto login (anti redirect loop).
+            # Viewport preset Mobile docs Kernel 390x844@60
+            # supaya enak dikendalikan dari HP.
+            viewport=({"width": 390, "height": 844,
+                       "refresh_rate": 60}
+                      if manual_login else None))
         if settings.get("proxy_on") and not body.get("proxy", {}).get("id"):
             raise KernelError(
                 "proxy nyala tapi proxy custom Kernel kosong — "
