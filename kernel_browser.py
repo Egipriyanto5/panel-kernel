@@ -38,7 +38,7 @@ from engine import DATA_DIR, KERNEL_BASE, KERNEL_HEADLESS_PER_DETIK, \
     classify_page, classify_proxy_error, ds_user_id_from_sessionid, \
     ig_cookies, ig_cookie_fingerprint, kernel_payload, \
     kernel_profile_name, proxy_missing, redact_secret, kernel_key_id, \
-    pakai_cookie_ig
+    pakai_cookie_ig, jalur_login_manual
 
 # timeout per tahap (detik, kecuali klik/tunggu dalam ms untuk Playwright)
 T_CREATE = (10, 30)      # requests (connect, read)
@@ -709,8 +709,12 @@ def manual_login_session(api_key, account, settings, _deps=None):
     tugas lama headless tidak punya Live View -> dihapus,
     profil tersimpan, lalu session headful baru dibuat dari
     profil yang sama dengan start_url halaman login IG).
-    Return {session_id, live_view_url, info, reused,
-    sessions_created}. URL tidak pernah di-log di sini."""
+    Return {session_id, live_view_url, info, reused, jalur,
+    sessions_created}. URL tidak pernah di-log di sini. Jalur
+    manual: proxy custom Egi bila dinyalakan, selain itu
+    koneksi direct tanpa proxy bawaan/challenge handling.
+    Session lama hanya dipakai ulang bila penanda jalurnya sama
+    (session warisan proxy bawaan auto diganti baru)."""
     deps = dict(_deps or {})
     create = deps.get("create_session", create_session)
     retrieve = deps.get("retrieve_session", retrieve_session)
@@ -719,6 +723,7 @@ def manual_login_session(api_key, account, settings, _deps=None):
                         buat_live_view_control)
     navigasi = deps.get("navigasi_login", _navigasi_login)
     nama = account.get("nama") or ""
+    jalur = jalur_login_manual(settings)
     with _POOL_LOCK:
         entry = _POOL.get(nama)
     if entry is not None and not entry.get("sudah_lepas"):
@@ -732,7 +737,10 @@ def manual_login_session(api_key, account, settings, _deps=None):
     if sid_lama:
         session = retrieve(api_key, sid_lama, account)
         if session is not None:
-            url = buat_url(api_key, session.get("id") or sid_lama)
+            cocok = (account.get("kernel_manual_session_id") == sid_lama
+                     and account.get("kernel_manual_jalur") == jalur)
+            url = buat_url(api_key, session.get("id") or sid_lama) \
+                if cocok else ""
             if url:
                 try:
                     ok, info = _hasil_navigasi(navigasi(session))
@@ -740,11 +748,13 @@ def manual_login_session(api_key, account, settings, _deps=None):
                     ok, info = _hasil_navigasi(False)
                 return {"session_id": session.get("id") or sid_lama,
                         "live_view_url": url, "reused": True,
-                        "sessions_created": 0,
-                        "info": info}
+                        "sessions_created": 0, "jalur": jalur,
+                        "info": (info + " " if info else "")
+                        + f"Jalur: {jalur}."}
             # Live View control tidak bisa dibuat (session lama
-            # headless): hapus session itu, profil tetap, buat
-            # session headful baru di bawah.
+            # headless) atau jalur session lama tidak cocok
+            # (warisan proxy bawaan auto): hapus session itu,
+            # profil tetap, buat session headful baru di bawah.
             if entry is not None:
                 release_pooled(nama, paksa=True)
             else:
@@ -765,9 +775,10 @@ def manual_login_session(api_key, account, settings, _deps=None):
     except Exception:
         ok, info = _hasil_navigasi(False)
     return {"session_id": session.get("id") or "",
-            "live_view_url": url, "reused": False,
+            "live_view_url": url, "reused": False, "jalur": jalur,
             "sessions_created": 1 if session.get("_created", True)
-            else 0, "info": info}
+            else 0,
+            "info": (info + " " if info else "") + f"Jalur: {jalur}."}
 
 
 def create_session(api_key, account, settings, manual_login=False):

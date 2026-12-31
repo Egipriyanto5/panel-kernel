@@ -261,6 +261,21 @@ in/Sign up; login tetap manual oleh pengguna. Bila semua alamat
 gagal, Live View tetap dibuka dengan saran mengetik
 m.instagram.com/accounts/login/ manual di address bar.
 
+Session LOGIN IG MANUAL dibuat dengan **koneksi direct, tanpa
+proxy bawaan Kernel dan tanpa challenge handling**, kecuali
+proxy custom sendiri dinyalakan di Setting (maka proxy custom
+itu yang dipakai). Alasannya: consent Instagram
+(`user_cookie_choice`) muter `ERR_TOO_MANY_REDIRECTS` di
+proxy bawaan/challenge handling — tetap loop sesudah data
+situs dibersihkan total, empat alamat cadangan dicoba, dan API
+key diganti baru, jadi bukan cookie lama dan bukan key. Panel
+menyebut jalur yang dipakai ("koneksi direct" / "proxy
+custom") di info LOGIN IG MANUAL. Session tugas otomatis tidak
+berubah: tetap mengikuti Setting proxy bawaan/challenge
+handling. Bukti akhir tetap tes di HP pengguna sesudah update:
+halaman login Instagram tampil di Live View tanpa redirect
+loop.
+
 ## Pakai cookie IG: default OFF (login manual saja)
 
 Sejak 31 Des 2026 setting **Pakai cookie IG** di Setting →

@@ -669,6 +669,8 @@ def normalize_account(a, now=None):
                  a.get("kernel_last_session_id") or "")
     a.setdefault("kernel_profile_ready", False)
     a.setdefault("ig_login_manual", False)
+    a.setdefault("kernel_manual_session_id", "")
+    a.setdefault("kernel_manual_jalur", "")
     a["history"] = clean_history(a.get("history"), now)
     blocked_ids(a, now)
     # JANGAN blokir ulang claimed/queue tiap load/restart: blokir
@@ -1305,6 +1307,13 @@ def kernel_profile_name(account):
     return f"panel-{nama}-{sidik}"
 
 
+def jalur_login_manual(settings):
+    """Jalur koneksi session LOGIN IG MANUAL: proxy custom Egi
+    bila dinyalakan, selain itu koneksi direct (tanpa proxy
+    bawaan Kernel/challenge handling)."""
+    return "proxy custom" if settings.get("proxy_on") else "koneksi direct"
+
+
 def kernel_payload(account, settings, api_key="", proxy_id="",
                    headful=False, start_url="", viewport=None):
     """Body POST /browsers (api.onkernel.com, docs kernel.sh).
@@ -1316,8 +1325,12 @@ def kernel_payload(account, settings, api_key="", proxy_id="",
     tidak ditagih; session yang sama di-reconnect, tidak DELETE
     tiap tugas. Proxy: custom Egi (proxy_id,
     butuh plan yang mengizinkan BYO/configurable proxy) kalau
-    proxy nyala; kalau mati, proxy bawaan Kernel (mode auto +
-    challenge handling) kecuali dimatikan di Setting (mode direct).
+    proxy nyala; kalau mati, tugas otomatis memakai proxy bawaan
+    Kernel (mode auto + challenge handling) kecuali dimatikan di
+    Setting (mode direct). Session manual (headful) SELALU direct
+    tanpa challenge handling bila proxy custom mati: consent
+    Instagram muter redirect di proxy bawaan/challenge handling
+    (terbukti tetap loop sesudah clear total + API key baru).
     Cookie IG di-inject Playwright sesudah connect CDP, sekali per
     profile (kernel_browser._inject_cookies)."""
     body = {
@@ -1340,6 +1353,9 @@ def kernel_payload(account, settings, api_key="", proxy_id="",
     if settings.get("proxy_on"):
         if proxy_id:
             body["proxy"] = {"id": proxy_id}
+    elif headful:
+        # LOGIN IG MANUAL: direct, tanpa challenge_handling.
+        body["proxy"] = {"mode": "direct"}
     elif settings.get("kernel_proxy_bawaan", True):
         body["challenge_handling"] = {"enabled": True}
         body["proxy"] = {"mode": "auto"}
@@ -1612,6 +1628,7 @@ def new_account(nama):
             "kernel_profile_id": "", "kernel_profiles": {},
             "kernel_key_id": "", "kernel_session_id": "",
             "kernel_profile_ready": False, "ig_login_manual": False,
+            "kernel_manual_session_id": "", "kernel_manual_jalur": "",
             "proxy_salt": 0, "ua": "",
             "history": [], "queue": [], "queue_ts": {},
             "claimed": [], "pending": None,
@@ -2087,6 +2104,8 @@ class Engine:
             # kosong, login manual lama tidak berlaku di sana.
             login_manual_lama = bool(a.get("ig_login_manual"))
             a["ig_login_manual"] = False
+            a["kernel_manual_session_id"] = ""
+            a["kernel_manual_jalur"] = ""
             self.store.save()
         self.store.log(
             f"[{nama}] ikatan API key dipindah manual "
@@ -2658,12 +2677,18 @@ class Engine:
             a["kernel_profile_ready"] = True
             a["kernel_sessions"] = int(a.get("kernel_sessions") or 0) \
                 + int(hasil.get("sessions_created") or 0)
+            a["kernel_manual_session_id"] = a["kernel_session_id"]
+            a["kernel_manual_jalur"] = hasil.get("jalur") or ""
             self.store.save()
         self.store.log(
             f"[{nama}] mode manual login IG dibuka (worker pause, "
             "browser headful; tutup sesudah login supaya tidak "
             "makan biaya).", "sistem", nama)
         info = hasil.get("info") or ""
+        jalur = hasil.get("jalur") or jalur_login_manual(
+            self.store.settings)
+        if jalur not in info:
+            info = (info + " " if info else "") + f"Jalur: {jalur}."
         url = hasil.get("live_view_url") or ""
         if not url:
             # Browser sudah dibuat + mode manual aktif (worker
@@ -2722,6 +2747,8 @@ class Engine:
         self.manual_sejak.pop(nama, None)
         with self.store.lock:
             a["ig_login_manual"] = True
+            a["kernel_manual_session_id"] = ""
+            a["kernel_manual_jalur"] = ""
             a["kernel_session_id"] = ""
             a["kernel_last_session_id"] = ""
             a["logout_parked"] = False

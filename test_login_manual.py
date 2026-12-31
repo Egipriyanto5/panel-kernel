@@ -125,7 +125,9 @@ cek("session lama headless diganti headful baru",
 # 7. Session lama bisa Live View: dipakai ulang + navigasi login.
 hasil = kb.manual_login_session(
     "key-dummy",
-    dict(TANPA_COOKIE, kernel_session_id="sess-ada"), SETTING,
+    dict(TANPA_COOKIE, kernel_session_id="sess-ada",
+         kernel_manual_session_id="sess-ada",
+         kernel_manual_jalur="koneksi direct"), SETTING,
     _deps={
         "retrieve_session": lambda k, s, a=None: {
             "id": s, "websocketUrl": "wss://x",
@@ -136,7 +138,59 @@ hasil = kb.manual_login_session(
     })
 cek("session lama dipakai ulang, tidak buat baru",
     hasil["reused"] and hasil["sessions_created"] == 0
-    and hasil["session_id"] == "sess-ada")
+    and hasil["session_id"] == "sess-ada"
+    and hasil["jalur"] == "koneksi direct"
+    and "Jalur: koneksi direct." in hasil["info"])
+
+# 7b. Payload jalur: manual headful direct tanpa challenge walau
+# proxy bawaan nyala; manual + proxy custom = proxy id; tugas
+# otomatis tetap auto+challenge / direct sesuai Setting.
+b = eng.kernel_payload(TANPA_COOKIE, SETTING, headful=True)
+cek("payload manual headful direct tanpa challenge_handling",
+    b["proxy"] == {"mode": "direct"}
+    and "challenge_handling" not in b and b["headless"] is False)
+b = eng.kernel_payload(TANPA_COOKIE,
+                       dict(SETTING, proxy_on=True),
+                       proxy_id="px-manual", headful=True)
+cek("payload manual proxy custom pakai proxy id",
+    b["proxy"] == {"id": "px-manual"}
+    and "challenge_handling" not in b)
+b = eng.kernel_payload(TANPA_COOKIE, SETTING)
+cek("payload tugas otomatis tetap auto + challenge",
+    b["proxy"] == {"mode": "auto"}
+    and b["challenge_handling"] == {"enabled": True})
+b = eng.kernel_payload(TANPA_COOKIE,
+                       dict(SETTING, kernel_proxy_bawaan=False))
+cek("payload tugas proxy bawaan mati = direct",
+    b["proxy"] == {"mode": "direct"}
+    and "challenge_handling" not in b)
+cek("jalur manual: custom nyala vs direct",
+    eng.jalur_login_manual(dict(SETTING, proxy_on=True))
+    == "proxy custom"
+    and eng.jalur_login_manual(SETTING) == "koneksi direct")
+
+# 7c. Session warisan tanpa penanda jalur (proxy bawaan auto)
+# tidak dipakai ulang: dihapus, session direct baru dibuat.
+dilepas = []
+hasil = kb.manual_login_session(
+    "key-dummy",
+    dict(TANPA_COOKIE, kernel_session_id="sess-auto"), SETTING,
+    _deps={
+        "retrieve_session": lambda k, s, a=None: {
+            "id": s, "websocketUrl": "wss://x",
+            "live_view_url": "https://live.contoh/auto"},
+        "buat_live_view_control": lambda k, s:
+            "https://live.contoh/control-" + s,
+        "release_session": lambda k, s: dilepas.append(s) or 0,
+        "create_session": lambda k, a, s, manual_login=False: {
+            "id": "sess-direct", "_created": True,
+            "live_view_url": "https://live.contoh/asal-direct"},
+        "navigasi_login": lambda s: True,
+    })
+cek("session warisan auto diganti session direct baru",
+    dilepas == ["sess-auto"] and not hasil["reused"]
+    and hasil["session_id"] == "sess-direct"
+    and hasil["jalur"] == "koneksi direct")
 
 # 8. Engine: belum terikat key = pesan jelas, session tidak dibuat.
 store = eng.Store(tempfile.mkdtemp())
