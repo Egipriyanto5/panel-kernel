@@ -2520,7 +2520,8 @@ class Engine:
         self.manual_mode.add(nama)
         self.manual_sejak.setdefault(nama, time.time())
         self._set_status(nama, "Mode manual — login IG",
-                         "worker pause; login di tab Live View, lalu "
+                         "worker pause; tap BUKA LIVE VIEW di kartu akun, "
+                         "login di sana, lalu "
                          "balik panel tekan SELESAI LOGIN & TUTUP "
                          "BROWSER")
         try:
@@ -2548,11 +2549,26 @@ class Engine:
             "browser headful; tutup sesudah login supaya tidak "
             "makan biaya).", "sistem", nama)
         info = hasil.get("info") or ""
-        return {"pesan": (f"[{nama}] Live View dibuka di tab baru. "
-                          "Login Instagram di sana, lalu balik ke "
-                          "panel dan tekan SELESAI LOGIN & TUTUP "
+        url = hasil.get("live_view_url") or ""
+        if not url:
+            # Browser sudah dibuat + mode manual aktif (worker
+            # pause), tapi tanpa URL ini BUKAN sukses: jangan
+            # klaim Live View terbuka. Egi bisa tap BUKA LAGI
+            # LIVE VIEW untuk minta URL baru, atau SELESAI
+            # LOGIN & TUTUP BROWSER untuk menutup browsernya.
+            return {"pesan": (f"[{nama}] browser manual dibuat "
+                              "tapi Kernel tidak memberi URL "
+                              "Live View — tap BUKA LAGI LIVE "
+                              "VIEW untuk coba lagi, atau "
+                              "SELESAI LOGIN & TUTUP BROWSER "
+                              "untuk menutup browsernya."),
+                    "live_view_url": ""}
+        return {"pesan": (f"[{nama}] browser siap. Tap BUKA "
+                          "LIVE VIEW di kartu akun untuk login "
+                          "Instagram, lalu balik ke panel dan "
+                          "tekan SELESAI LOGIN & TUTUP "
                           "BROWSER." + (f" {info}" if info else "")),
-                "live_view_url": hasil.get("live_view_url") or ""}
+                "live_view_url": url}
 
     def selesai_login_ig(self, nama, paksa=False, _deps=None):
         """SELESAI LOGIN & TUTUP BROWSER: tandai login manual

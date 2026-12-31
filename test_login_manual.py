@@ -211,4 +211,43 @@ cek("paksa keluar: lepas + peringatan biaya + session_id bersih",
     and "masih terbuka dan makan biaya" in msg
     and a["kernel_session_id"] == "" and a["ig_login_manual"] is True)
 
+# 11. Bug about:blank: JS tidak membuka tab kosong lebih dulu;
+#     alur 2 tap — tombol proses nonaktif, lalu link besar
+#     BUKA LIVE VIEW dari live_view_url, error tampil persis.
+dash = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "dashboard.py"), encoding="utf-8").read()
+cek("JS tidak lagi window.open about:blank",
+    'window.open("about:blank"' not in dash
+    and "about:blank" not in dash)
+cek("link BUKA LIVE VIEW dirender dari live_view_url",
+    'liveViewSiap[nama]=j.live_view_url' in dash
+    and 'href="${esc(liveViewSiap[a.nama])}"' in dash
+    and 'target="_blank" rel="noopener">BUKA LIVE VIEW</a>' in dash)
+cek("tombol Membuat browser nonaktif selama proses",
+    dash.count('"Membuat browser..."') >= 2
+    and 'liveViewProses[a.nama]?"disabled":""' in dash)
+cek("error server ditampilkan persis di kartu",
+    "liveViewError[nama]=j.pesan" in dash
+    and "${esc(liveViewError[a.nama])}" in dash)
+
+# 12. Server: hasil tanpa live_view_url BUKAN sukses — pesan
+#     error jelas, mode manual tetap (BUKA LAGI / SELESAI bisa
+#     ditekan), session tersimpan supaya bisa ditutup.
+kb.manual_login_session = lambda k, akun, s, _deps=None: {
+    "session_id": "sess-tanpa-url", "sessions_created": 1,
+    "live_view_url": "", "info": ""}
+try:
+    r = e.login_ig_manual("manual1")
+finally:
+    kb.manual_login_session = asli_manual
+cek("tanpa URL: bukan sukses, pesan jelas, mode manual tetap",
+    r["live_view_url"] == ""
+    and "tidak memberi URL" in r["pesan"]
+    and "BUKA LAGI LIVE VIEW" in r["pesan"]
+    and "manual1" in e.manual_mode
+    and a["kernel_session_id"] == "sess-tanpa-url")
+e.manual_mode.discard("manual1")
+e.manual_sejak.pop("manual1", None)
+a["kernel_session_id"] = ""
+
 print(f"\n{LULUS} test login manual lulus, 0 gagal.")

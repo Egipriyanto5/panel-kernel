@@ -61,6 +61,9 @@ input,textarea,select{background:var(--panel2);color:var(--txt);border:1px solid
 .box{background:var(--panel2);border:1px solid var(--line);border-radius:11px;padding:9px}
 .box .k{color:var(--mut);font-size:11px}
 .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}.acts button{padding:7px 10px;font-size:12px}
+button:disabled{opacity:.55;cursor:wait}
+a.liveview{display:block;text-align:center;background:var(--grn);color:#06281c;border-radius:12px;padding:14px 12px;margin-top:10px;font-weight:900;font-size:16px;text-decoration:none}
+.err{color:var(--red);font-size:13px;margin-top:8px;font-weight:700}
 .chip{border-radius:99px}.chip.on{background:var(--grn);color:#06281c;border:0;font-weight:800}
 .tools{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.tools input{width:220px;margin:0}
 table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left}
@@ -117,14 +120,25 @@ async function muat(paksa){
  }catch(e){if(id>=diterapkan)$("peringatan").textContent="Status belum diperbarui. Saldo dan Auto WD bisa tidak terkini. Cek koneksi atau login ulang.";}
 }
 async function logout(){await api("/api/logout",{});location.reload();}
+const liveViewSiap={},liveViewError={},liveViewProses={};
 async function loginManual(nama){
- const tab=window.open("about:blank","_blank");
- const j=await api("/api/aksi",{aksi:"login_ig_manual",nama:nama});
- if(j.live_view_url){if(tab)tab.location=j.live_view_url;
-  else window.open(j.live_view_url,"_blank");}
- else if(tab)tab.close();
- muat(true);}
+ if(liveViewProses[nama])return;
+ liveViewProses[nama]=true;delete liveViewError[nama];gambar(true);
+ try{
+  const j=await api("/api/aksi",{aksi:"login_ig_manual",nama:nama});
+  if(j.live_view_url){liveViewSiap[nama]=j.live_view_url;
+   delete liveViewError[nama];}
+  else{delete liveViewSiap[nama];
+   liveViewError[nama]=j.pesan||("Live View gagal dibuka (HTTP "
+    +j._status+"). Tap LOGIN IG MANUAL lagi.");}
+ }catch(e){delete liveViewSiap[nama];
+  liveViewError[nama]="Live View gagal dibuka: "+e.message
+   +". Tap LOGIN IG MANUAL lagi.";}
+ liveViewProses[nama]=false;
+ await muat(true);gambar(true);}
 async function aksi(a,nama){const j=await api("/api/aksi",{aksi:a,nama:nama||""});
+ if(a==="selesai_login"||a==="selesai_login_paksa"){
+  delete liveViewSiap[nama];delete liveViewError[nama];}
  if(j._status>=200&&j._status<300){if(a==="reset_setting")hapusDirty("s_");
   if(a==="hapus_semua")hapusDirty("f_");}muat(true);}
 function stopSemua(){if(confirm("Stop semua akun yang jalan?"))aksi("stop_all");}
@@ -157,6 +171,8 @@ function kartu(a){
  ${a.pending_uncertain?`<div class="warn">! Klik-uncertain lama: tugas diblokir, akun lanjut tugas lain.</div>`:""}
  ${a.manual_mode?`<div class="warn">🖐 Mode manual — login IG: browser manual sudah terbuka ${Math.floor((a.manual_detik||0)/60)} menit. Worker akun ini pause. Sesudah login, tekan SELESAI LOGIN &amp; TUTUP BROWSER supaya browser ditutup dan tidak makan biaya. Menutup tab Live View saja TIDAK mengakhiri mode manual.</div>`:""}
  ${a.ig_login_manual&&!a.manual_mode?`<div class="kecil">Login IG manual tersimpan di profil Kernel (tanpa cookie/sessionid).</div>`:""}
+ ${liveViewSiap[a.nama]?`<a class="liveview" href="${esc(liveViewSiap[a.nama])}" target="_blank" rel="noopener">BUKA LIVE VIEW</a><div class="kecil">Tap tombol hijau di atas untuk login Instagram di browser Kernel. Sesudah login, balik ke panel ini dan tekan SELESAI LOGIN &amp; TUTUP BROWSER.</div>`:""}
+ ${liveViewError[a.nama]?`<div class="err">⚠ ${esc(liveViewError[a.nama])}</div>`:""}
  <div class="acts">${a.running
   ?`<button class="stop" onclick="aksi('stop','${esc(a.nama)}')">STOP</button>`
   :(a.tab==="akun"
@@ -167,9 +183,9 @@ function kartu(a){
     :`<button class="jalan" onclick="aksi('recheck','${esc(a.nama)}')">COBA LAGI (recheck manual)</button>`)}
  ${a.manual_mode
   ?`<button class="primary" onclick="aksi('selesai_login','${esc(a.nama)}')">SELESAI LOGIN &amp; TUTUP BROWSER</button>
-    <button onclick="loginManual('${esc(a.nama)}')">BUKA LAGI LIVE VIEW</button>
+    <button ${liveViewProses[a.nama]?"disabled":""} onclick="loginManual('${esc(a.nama)}')">${liveViewProses[a.nama]?"Membuat browser...":"BUKA LAGI LIVE VIEW"}</button>
     <button class="stop" onclick="if(confirm('Paksa keluar mode manual? Browser mungkin masih terbuka dan makan biaya sampai timeout Kernel.'))aksi('selesai_login_paksa','${esc(a.nama)}')">PAKSA KELUAR</button>`
-  :`<button class="primary" onclick="loginManual('${esc(a.nama)}')">LOGIN IG MANUAL</button>`}
+  :`<button class="primary" ${liveViewProses[a.nama]?"disabled":""} onclick="loginManual('${esc(a.nama)}')">${liveViewProses[a.nama]?"Membuat browser...":"LOGIN IG MANUAL"}</button>`}
  <button onclick="aksi('cek_ig','${esc(a.nama)}')">CEK IG</button>
  <button onclick="aksi('refresh_wallet','${esc(a.nama)}')">PERBARUI SALDO</button>
  <button onclick="if(confirm('Tarik saldo ${esc(a.nama)} sekarang?'))aksi('wd_manual','${esc(a.nama)}')">TARIK SALDO</button>
