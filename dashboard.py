@@ -117,6 +117,13 @@ async function muat(paksa){
  }catch(e){if(id>=diterapkan)$("peringatan").textContent="Status belum diperbarui. Saldo dan Auto WD bisa tidak terkini. Cek koneksi atau login ulang.";}
 }
 async function logout(){await api("/api/logout",{});location.reload();}
+async function loginManual(nama){
+ const tab=window.open("about:blank","_blank");
+ const j=await api("/api/aksi",{aksi:"login_ig_manual",nama:nama});
+ if(j.live_view_url){if(tab)tab.location=j.live_view_url;
+  else window.open(j.live_view_url,"_blank");}
+ else if(tab)tab.close();
+ muat(true);}
 async function aksi(a,nama){const j=await api("/api/aksi",{aksi:a,nama:nama||""});
  if(j._status>=200&&j._status<300){if(a==="reset_setting")hapusDirty("s_");
   if(a==="hapus_semua")hapusDirty("f_");}muat(true);}
@@ -145,9 +152,11 @@ function kartu(a){
  <div class="box"><div class="k">Follow / Like hari ini</div><b>${a.follow_hari_ini||0} / ${a.like_hari_ini||0}</b></div>
  <div class="box"><div class="k">Kuota</div><b>${a.kuota===null||a.kuota===undefined?"mati":a.kuota}</b></div></div>
  ${a.rest_sisa_detik?`<div class="warn">Istirahat sisa ${Math.floor(a.rest_sisa_detik/3600)}j ${Math.floor(a.rest_sisa_detik%3600/60)}m</div>`:""}
- <div class="kecil" style="margin-top:8px">Profile Kernel ${a.profile_set?"tersimpan":"belum"} · cookie IG ${a.ig_full_cookie?("full "+a.ig_cookie_count):"sessionid saja"} · proxy ${a.proxy_gagal?'<b style="color:var(--red)">PROXY GAGAL</b>':a.proxy_cek_ok?("OK"+(a.proxy_ip?" exit "+esc(a.proxy_ip):"")):a.proxy_on?"nyala (rotate, belum dicek)":"MATI (tanpa proxy)"}${a.proxy_cek_time?" · cek "+new Date(a.proxy_cek_time*1000).toLocaleString("id-ID"):""}${a.proxy_cek_error?" · "+esc(a.proxy_cek_error):""} · session Kernel tetap ${a.kernel_sessions} dibuat · API key ${a.kernel_key_slot?"#"+a.kernel_key_slot:"belum terikat — tambah key"} · credits ${a.kernel_credits}${a.kernel_last_session_id?" · sesi terakhir "+esc(a.kernel_last_session_id):""}</div>
+ <div class="kecil" style="margin-top:8px">Profile Kernel ${a.profile_set?"tersimpan":"belum"} · cookie IG ${a.ig_full_cookie?("full "+a.ig_cookie_count):a.ig_login_manual?"login manual profil Kernel":"sessionid saja"} · proxy ${a.proxy_gagal?'<b style="color:var(--red)">PROXY GAGAL</b>':a.proxy_cek_ok?("OK"+(a.proxy_ip?" exit "+esc(a.proxy_ip):"")):a.proxy_on?"nyala (rotate, belum dicek)":"MATI (tanpa proxy)"}${a.proxy_cek_time?" · cek "+new Date(a.proxy_cek_time*1000).toLocaleString("id-ID"):""}${a.proxy_cek_error?" · "+esc(a.proxy_cek_error):""} · session Kernel tetap ${a.kernel_sessions} dibuat · API key ${a.kernel_key_slot?"#"+a.kernel_key_slot:"belum terikat — tambah key"} · credits ${a.kernel_credits}${a.kernel_last_session_id?" · sesi terakhir "+esc(a.kernel_last_session_id):""}</div>
  ${a.info?`<div class="warn">! ${esc(a.info)}${a.wake_at&&a.wake_at>Date.now()/1000?`<span data-wake="${a.wake_at}">${sisaDetik(a.wake_at)}</span>`:sisa(a.feedback_until||a.rest_until)}</div>`:""}
  ${a.pending_uncertain?`<div class="warn">! Klik-uncertain lama: tugas diblokir, akun lanjut tugas lain.</div>`:""}
+ ${a.manual_mode?`<div class="warn">🖐 Mode manual — login IG: browser manual sudah terbuka ${Math.floor((a.manual_detik||0)/60)} menit. Worker akun ini pause. Sesudah login, tekan SELESAI LOGIN &amp; TUTUP BROWSER supaya browser ditutup dan tidak makan biaya. Menutup tab Live View saja TIDAK mengakhiri mode manual.</div>`:""}
+ ${a.ig_login_manual&&!a.manual_mode?`<div class="kecil">Login IG manual tersimpan di profil Kernel (tanpa cookie/sessionid).</div>`:""}
  <div class="acts">${a.running
   ?`<button class="stop" onclick="aksi('stop','${esc(a.nama)}')">STOP</button>`
   :(a.tab==="akun"
@@ -156,6 +165,11 @@ function kartu(a){
     ?`<button class="jalan" onclick="perbaikiSessionid('${esc(a.nama)}')">PERBAIKI SESSIONID</button>
       <button onclick="aksi('recheck','${esc(a.nama)}')">COBA LAGI (recheck manual)</button>`
     :`<button class="jalan" onclick="aksi('recheck','${esc(a.nama)}')">COBA LAGI (recheck manual)</button>`)}
+ ${a.manual_mode
+  ?`<button class="primary" onclick="aksi('selesai_login','${esc(a.nama)}')">SELESAI LOGIN &amp; TUTUP BROWSER</button>
+    <button onclick="loginManual('${esc(a.nama)}')">BUKA LAGI LIVE VIEW</button>
+    <button class="stop" onclick="if(confirm('Paksa keluar mode manual? Browser mungkin masih terbuka dan makan biaya sampai timeout Kernel.'))aksi('selesai_login_paksa','${esc(a.nama)}')">PAKSA KELUAR</button>`
+  :`<button class="primary" onclick="loginManual('${esc(a.nama)}')">LOGIN IG MANUAL</button>`}
  <button onclick="aksi('cek_ig','${esc(a.nama)}')">CEK IG</button>
  <button onclick="aksi('refresh_wallet','${esc(a.nama)}')">PERBARUI SALDO</button>
  <button onclick="if(confirm('Tarik saldo ${esc(a.nama)} sekarang?'))aksi('wd_manual','${esc(a.nama)}')">TARIK SALDO</button>
@@ -177,7 +191,7 @@ function formAkun(){return `<div class="panel"><h3>Tambah / Perbaiki Akun</h3>
  <label>User-Agent akun ini (opsional)</label><input id="f_ua">
  <button class="primary" onclick="simpanAkun()">SIMPAN AKUN</button>
  <div class="acts"><button class="stop" onclick="if(confirm('Hapus SEMUA akun dari panel?'))aksi('hapus_semua')">KOSONGKAN SEMUA AKUN</button></div>
- <div class="kecil">Full cookie IG di-inject SEKALI ke profile Kernel tetap per akun; sesi berikutnya profile itu dipakai, sessionid tidak di-reinject tiap sesi. Perbaiki akun: isi username sama + full cookie/sessionid baru, parkir bersih otomatis. Kosongkan kotak yang tidak diganti. Semua cookie dimasker, tidak tampil di layar/log.</div></div>`;}
+ <div class="kecil">Full cookie IG di-inject SEKALI ke profile Kernel tetap per akun; sesi berikutnya profile itu dipakai, sessionid tidak di-reinject tiap sesi. Perbaiki akun: isi username sama + full cookie/sessionid baru, parkir bersih otomatis. Kosongkan kotak yang tidak diganti. Semua cookie dimasker, tidak tampil di layar/log. Tanpa cookie IG juga bisa: simpan akun, lalu tekan LOGIN IG MANUAL di kartu akun dan login di browser Kernel.</div></div>`;}
 async function simpanAkun(){const j=await api("/api/tambah",{nama:$("f_nama").value,
  cookie:$("f_cookie").value,sessionid:$("f_sess").value,ig_cookie:$("f_ig_cookie").value,
  kernel_profile_id:$("f_profile").value,ua:$("f_ua").value});
@@ -716,6 +730,9 @@ class Handler(BaseHTTPRequestHandler):
                       "ganti_ip": lambda: ENGINE.ganti_ip(nama),
                       "cek_proxy": lambda: ENGINE.cek_proxy(nama),
                       "cek_ig": lambda: ENGINE.recheck_manual(nama),
+                      "login_ig_manual": lambda: ENGINE.login_ig_manual(nama),
+                      "selesai_login": lambda: ENGINE.selesai_login_ig(nama),
+                      "selesai_login_paksa": lambda: ENGINE.selesai_login_ig(nama, paksa=True),
                       "refresh_wallet": lambda: ENGINE.refresh_wallet(nama),
                       "wd_manual": lambda: ENGINE.wd_manual(nama),
                       "hapus_semua": ENGINE.hapus_semua,
@@ -723,7 +740,12 @@ class Handler(BaseHTTPRequestHandler):
                       "reset_riwayat": ENGINE.reset_riwayat}.get(aksi)
                 if not fn:
                     return self._json({"pesan": "Aksi tidak dikenal."}, 400)
-                return self._json({"pesan": fn()})
+                hasil = fn()
+                if isinstance(hasil, dict):
+                    # live_view_url hanya ke dashboard terotentikasi
+                    # ini (auth+CSRF di atas), tidak di-log.
+                    return self._json(hasil)
+                return self._json({"pesan": hasil})
             if path == "/api/setting":
                 return self._json({"pesan": apply_setting(body)})
             if path == "/api/export":

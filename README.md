@@ -200,3 +200,18 @@ follow hasil panel ini umur >24 jam). Surfing hanya setting,
 belum aktif live. Abaikan pembatasan IG, Upstash, dan Kernel
 sengaja tidak diterapkan. Detail + tabel perbandingan ada di
 LAPORAN-panel-kernel-v2.md.
+
+## Login IG manual (Live View Kernel)
+
+Akun tanpa cookie/sessionid IG bisa login langsung di browser
+Kernel: tekan **LOGIN IG MANUAL** di kartu akun, tab Live View
+kendali terbuka ke halaman login Instagram, login di sana, lalu
+balik ke panel dan tekan **SELESAI LOGIN & TUTUP BROWSER**.
+Browser manual ditutup (session dihapus) supaya tidak makan
+biaya/slot; login tersimpan di profil Kernel akun itu
+(`save_changes`), jadi tugas berikutnya membuat session baru
+dari profil yang sudah login tanpa cookie. Selama mode manual
+worker akun itu pause. Kartu akun menampilkan berapa lama
+browser manual sudah terbuka — tutup sesudah login. Menutup tab
+Live View saja tidak mengakhiri mode manual. Bila profil/sesi IG
+kedaluwarsa, login manual lagi.

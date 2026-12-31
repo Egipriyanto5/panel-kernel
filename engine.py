@@ -662,6 +662,7 @@ def normalize_account(a, now=None):
     a.setdefault("kernel_session_id",
                  a.get("kernel_last_session_id") or "")
     a.setdefault("kernel_profile_ready", False)
+    a.setdefault("ig_login_manual", False)
     a["history"] = clean_history(a.get("history"), now)
     blocked_ids(a, now)
     # JANGAN blokir ulang claimed/queue tiap load/restart: blokir
@@ -1298,7 +1299,8 @@ def kernel_profile_name(account):
     return f"panel-{nama}-{sidik}"
 
 
-def kernel_payload(account, settings, api_key="", proxy_id=""):
+def kernel_payload(account, settings, api_key="", proxy_id="",
+                   headful=False, start_url=""):
     """Body POST /browsers (api.onkernel.com, docs kernel.sh).
 
     headless, profile per akun save_changes=True. Session akun
@@ -1313,7 +1315,9 @@ def kernel_payload(account, settings, api_key="", proxy_id=""):
     Cookie IG di-inject Playwright sesudah connect CDP, sekali per
     profile (kernel_browser._inject_cookies)."""
     body = {
-        "headless": True,
+        # Tugas otomatis headless (murah). Login IG manual wajib
+        # headful: Live View Kernel tidak tersedia di headless.
+        "headless": not headful,
         "timeout_seconds": max(10, min(259200, int(
             settings.get("reuse_session_detik") or KERNEL_TIMEOUT_DETIK))),
         "standby_idle_timeout_seconds": max(10, min(300, int(
@@ -1321,6 +1325,8 @@ def kernel_payload(account, settings, api_key="", proxy_id=""):
         "profile": {"name": kernel_profile_name(account),
                     "save_changes": True},
     }
+    if start_url:
+        body["start_url"] = start_url
     if settings.get("proxy_on"):
         if proxy_id:
             body["proxy"] = {"id": proxy_id}
@@ -1353,7 +1359,8 @@ def account_tab(a, now=None):
 def account_state(a):
     if a.get("logout_parked") or a.get("sesi_mati"):
         return "LOGOUT"
-    if not a.get("sessionid") and "sessionid" not in ig_cookie_names(a):
+    if not a.get("sessionid") and "sessionid" not in ig_cookie_names(a) \
+            and not a.get("ig_login_manual"):
         return "BELUM SESSIONID"
     if not (a.get("cookie_kd") and a.get("cookie_token")):
         return "BELUM COOKIE PR"
@@ -1583,7 +1590,8 @@ def new_account(nama):
             "cookie_token": "", "cookie_kd": "", "account_id": 0,
             "kernel_profile_id": "", "kernel_profiles": {},
             "kernel_key_id": "", "kernel_session_id": "",
-            "kernel_profile_ready": False, "proxy_salt": 0, "ua": "",
+            "kernel_profile_ready": False, "ig_login_manual": False,
+            "proxy_salt": 0, "ua": "",
             "history": [], "queue": [], "queue_ts": {},
             "claimed": [], "pending": None,
             "blocked_tasks": {},
@@ -1908,6 +1916,13 @@ class Engine:
         self.lock = threading.Lock()
         self.running = {}       # nama -> Event stop
         self.desired = set()    # akun yang user mau jalan (auto-restart)
+        # Mode manual login IG (Live View): worker akun ini PAUSE
+        # sampai SELESAI LOGIN & TUTUP BROWSER ditekan. Di memori
+        # saja: panel restart = mode manual lepas (browser manual
+        # yang masih terbuka tetap makan biaya sampai ditutup/
+        # timeout Kernel, makanya UI mengingatkan tutup).
+        self.manual_mode = set()
+        self.manual_sejak = {}  # nama -> ts browser manual dibuka
         self.status = {}
         self.inflight = {}
         # Blacklist global PERSISTEN milik Store (state.json):
@@ -2256,6 +2271,9 @@ class Engine:
         a = self.store.find(nama)
         if not a:
             return f"Akun {nama} tidak ketemu."
+        if nama in self.manual_mode:
+            return (f"[{nama}] Mode manual — login IG: worker pause, "
+                    "tekan SELESAI LOGIN & TUTUP BROWSER dulu.")
         if a.get("suspend_parked"):
             return f"[{nama}] parkir Suspend — pakai COBA LAGI (recheck manual)."
         if a.get("logout_parked") or a.get("sesi_mati"):
@@ -2483,7 +2501,125 @@ class Engine:
                        f" ({account_state(a)})", "sistem", nama)
         return a
 
+    def login_ig_manual(self, nama, _deps=None):
+        """LOGIN IG MANUAL: buka Live View kendali browser Kernel
+        akun ini ke halaman login Instagram. Return dict
+        {pesan, live_view_url}; URL hanya untuk dashboard
+        terotentikasi, tidak pernah di-log/status publik.
+        Worker akun pause selama mode manual."""
+        a = self.store.find(nama)
+        if a is None:
+            return {"pesan": "Akun tidak ketemu.", "live_view_url": ""}
+        api_key = self._key_terikat(a)
+        if not api_key:
+            return {"pesan": (f"[{nama}] belum terikat API key Kernel "
+                              "yang ada di stok — tambah API key di "
+                              "Setting / jalankan akun sekali supaya "
+                              "terikat, session manual tidak dibuat."),
+                    "live_view_url": ""}
+        self.manual_mode.add(nama)
+        self.manual_sejak.setdefault(nama, time.time())
+        self._set_status(nama, "Mode manual — login IG",
+                         "worker pause; login di tab Live View, lalu "
+                         "balik panel tekan SELESAI LOGIN & TUTUP "
+                         "BROWSER")
+        try:
+            import kernel_browser
+            hasil = kernel_browser.manual_login_session(
+                api_key, a, self.store.settings, _deps=_deps)
+        except Exception as e:
+            self.manual_mode.discard(nama)
+            self.manual_sejak.pop(nama, None)
+            self._set_status(nama, "berhenti",
+                             "login manual gagal dibuka")
+            return {"pesan": (f"[{nama}] login manual gagal: "
+                              f"{redact_secret(str(e))[:180]}"),
+                    "live_view_url": ""}
+        with self.store.lock:
+            a["kernel_session_id"] = hasil.get("session_id") or ""
+            a["kernel_last_session_id"] = a["kernel_session_id"]
+            a["kernel_profile_id"] = kernel_profile_name(a)
+            a["kernel_profile_ready"] = True
+            a["kernel_sessions"] = int(a.get("kernel_sessions") or 0) \
+                + int(hasil.get("sessions_created") or 0)
+            self.store.save()
+        self.store.log(
+            f"[{nama}] mode manual login IG dibuka (worker pause, "
+            "browser headful; tutup sesudah login supaya tidak "
+            "makan biaya).", "sistem", nama)
+        info = hasil.get("info") or ""
+        return {"pesan": (f"[{nama}] Live View dibuka di tab baru. "
+                          "Login Instagram di sana, lalu balik ke "
+                          "panel dan tekan SELESAI LOGIN & TUTUP "
+                          "BROWSER." + (f" {info}" if info else "")),
+                "live_view_url": hasil.get("live_view_url") or ""}
+
+    def selesai_login_ig(self, nama, paksa=False, _deps=None):
+        """SELESAI LOGIN & TUTUP BROWSER: tandai login manual
+        persisten, DELETE session browser (profil save_changes
+        tersimpan, login tidak hilang), lepas pause worker.
+        Delete gagal = mode manual TIDAK dilepas kecuali paksa."""
+        a = self.store.find(nama)
+        if a is None:
+            return "Akun tidak ketemu."
+        sid = str(a.get("kernel_session_id")
+                  or a.get("kernel_last_session_id") or "")
+        tertutup = True
+        if sid:
+            api_key = self._key_terikat(a)
+            try:
+                import kernel_browser
+                fn = (_deps or {}).get(
+                    "delete_session",
+                    kernel_browser.delete_session_terverifikasi)
+                tertutup = bool(api_key) and bool(fn(api_key, sid))
+                if tertutup:
+                    kernel_browser.lupakan_pooled(nama)
+            except Exception:
+                tertutup = False
+        if not tertutup and not paksa:
+            self._set_status(
+                nama, "Mode manual — login IG",
+                "browser BELUM tertutup (delete gagal); coba lagi "
+                "atau PAKSA KELUAR")
+            return (f"[{nama}] browser BELUM tertutup — delete "
+                    "session Kernel gagal, browser mungkin masih "
+                    "makan biaya. Coba SELESAI LOGIN & TUTUP "
+                    "BROWSER lagi, atau PAKSA KELUAR bila tetap "
+                    "gagal.")
+        self.manual_mode.discard(nama)
+        self.manual_sejak.pop(nama, None)
+        with self.store.lock:
+            a["ig_login_manual"] = True
+            a["kernel_session_id"] = ""
+            a["kernel_last_session_id"] = ""
+            a["logout_parked"] = False
+            a["logout_info"] = ""
+            a["sesi_mati"] = False
+            self.store.save()
+        self._lepas_reservasi(nama)
+        self._set_status(nama, "berhenti",
+                         "login manual selesai; jalankan akun")
+        self.store.log(
+            f"[{nama}] login manual selesai, browser "
+            + ("ditutup (session dihapus, profil tersimpan)."
+               if tertutup else
+               "PAKSA KELUAR: delete gagal, browser mungkin "
+               "masih terbuka/makan biaya sampai timeout Kernel."),
+            "sistem", nama)
+        if not tertutup:
+            return (f"[{nama}] paksa keluar mode manual. PERINGATAN: "
+                    "browser mungkin masih terbuka dan makan biaya "
+                    "sampai timeout Kernel. Login manual tercatat; "
+                    "jalankan akun untuk session baru dari profil.")
+        return (f"[{nama}] login manual selesai dan browser "
+                "ditutup. Login tersimpan di profil Kernel; "
+                "jalankan akun, session baru dibuat dari profil "
+                "itu tanpa cookie.")
+
     def delete_account(self, nama):
+        self.manual_mode.discard(nama)
+        self.manual_sejak.pop(nama, None)
         self.stop(nama)
         self._lepas_session_akun(nama, paksa=True)
         with self.store.lock:
@@ -2510,6 +2646,9 @@ class Engine:
         a = self.store.find(nama)
         if not a:
             return "Akun tidak ketemu."
+        if nama in self.manual_mode:
+            return (f"[{nama}] Mode manual — login IG: selesaikan "
+                    "login & tutup browser dulu.")
         if nama in self.running:
             return f"[{nama}] sedang jalan."
         threading.Thread(target=self._recheck, args=(a,),
@@ -3153,6 +3292,18 @@ class Engine:
                         delay, stop):
                     return
             while not stop.is_set():
+                if nama in self.manual_mode:
+                    # Pause: tidak ambil tugas, tidak klik, tidak
+                    # rebutan browser dengan login manual Egi.
+                    if not self._sleep_countdown(
+                            nama, "Mode manual — login IG",
+                            "worker pause; tekan SELESAI LOGIN & "
+                            "TUTUP BROWSER sesudah login",
+                            5, stop,
+                            wake_check=lambda: nama not in
+                            self.manual_mode):
+                        break
+                    continue
                 s = self.store.settings
                 if not s.get("proxy_on") and bersihkan_sisa_proxy(a):
                     # Sisa istirahat PROXY GAGAL lama: bangun sekarang,
@@ -3948,7 +4099,13 @@ class Engine:
                 "nama": a["nama"], "tab": account_tab(a, now),
                 "state": account_state(a),
                 "running": a["nama"] in self.running,
-                "status": rt.get("status") or account_state(a),
+                "manual_mode": a["nama"] in self.manual_mode,
+                "manual_detik": int(now - self.manual_sejak[a["nama"]])
+                    if a["nama"] in self.manual_sejak else 0,
+                "ig_login_manual": bool(a.get("ig_login_manual")),
+                "status": ("Mode manual — login IG"
+                           if a["nama"] in self.manual_mode
+                           else rt.get("status") or account_state(a)),
                 "info": rt.get("info") or a.get("feedback_info")
                         or a.get("suspend_info")
                         or a.get("logout_info") or "",

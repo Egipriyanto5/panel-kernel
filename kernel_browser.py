@@ -275,7 +275,152 @@ def _pastikan_proxy_custom(api_key, settings):
     raise KernelError(f"Kernel buat proxy custom gagal: {pesan}")
 
 
-def create_session(api_key, account, settings):
+IG_LOGIN_URL = "https://www.instagram.com/accounts/login/"
+
+
+def buat_live_view_control(api_key, session_id, ttl_detik=3600):
+    """URL Live View scope control + ttl terbatas (docs Kernel:
+    POST /browsers/{id}/live_view). Return "" bila gagal —
+    pemanggil fallback browser_live_view_url session. URL ini
+    kredensial kendali: jangan pernah di-log."""
+    if not api_key or not session_id:
+        return ""
+    try:
+        r = requests.post(
+            f"{KERNEL_BASE}/browsers/{session_id}/live_view",
+            headers=_headers(api_key),
+            json={"scope": "control",
+                  "ttl_seconds": int(ttl_detik)},
+            timeout=T_CREATE)
+        data = r.json()
+    except Exception:
+        return ""
+    if r.status_code < 400 and isinstance(data, dict) \
+            and data.get("url"):
+        return str(data["url"])
+    return ""
+
+
+def delete_session_terverifikasi(api_key, session_id):
+    """DELETE browser, return True hanya bila Kernel mengonfirmasi
+    (2xx) atau session sudah tidak ada (404). Profil
+    save_changes tersimpan saat browser dihapus."""
+    if not session_id:
+        return True
+    if not api_key:
+        return False
+    for _ in range(2):
+        try:
+            r = requests.delete(
+                f"{KERNEL_BASE}/browsers/{session_id}",
+                headers=_headers(api_key), timeout=T_RELEASE)
+            if r.status_code < 400 or r.status_code == 404:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _navigasi_login(session):
+    """Arahkan session lama ke halaman login IG lewat CDP.
+    Best-effort: False bila gagal (Live View tetap dibuka)."""
+    try:
+        from playwright.sync_api import sync_playwright
+        pw = sync_playwright().start()
+        try:
+            browser = pw.chromium.connect_over_cdp(
+                session["websocketUrl"], timeout=T_CDP_MS)
+            try:
+                context = (browser.contexts[0] if browser.contexts
+                           else browser.new_context())
+                page = (context.pages[0] if context.pages
+                        else context.new_page())
+                page.goto(IG_LOGIN_URL, wait_until="commit",
+                          timeout=T_GOTO_MS)
+                return True
+            finally:
+                try:
+                    browser.close()
+                except Exception:
+                    pass
+        finally:
+            try:
+                pw.stop()
+            except Exception:
+                pass
+    except Exception:
+        return False
+
+
+def manual_login_session(api_key, account, settings, _deps=None):
+    """Session headful untuk LOGIN IG MANUAL (Live View kendali).
+
+    Tanpa syarat cookie IG. Session lama dipakai ulang HANYA
+    bila URL Live View control bisa dibuat untuknya (session
+    tugas lama headless tidak punya Live View -> dihapus,
+    profil tersimpan, lalu session headful baru dibuat dari
+    profil yang sama dengan start_url halaman login IG).
+    Return {session_id, live_view_url, info, reused,
+    sessions_created}. URL tidak pernah di-log di sini."""
+    deps = dict(_deps or {})
+    create = deps.get("create_session", create_session)
+    retrieve = deps.get("retrieve_session", retrieve_session)
+    release = deps.get("release_session", release_session)
+    buat_url = deps.get("buat_live_view_control",
+                        buat_live_view_control)
+    navigasi = deps.get("navigasi_login", _navigasi_login)
+    nama = account.get("nama") or ""
+    with _POOL_LOCK:
+        entry = _POOL.get(nama)
+    if entry is not None and not entry.get("sudah_lepas"):
+        if not entry["lock"].acquire(blocking=False):
+            raise KernelError(
+                "tugas akun ini sedang jalan di browser — tunggu "
+                "selesai, lalu tap LOGIN IG MANUAL lagi")
+        entry["lock"].release()
+    sid_lama = str(account.get("kernel_session_id")
+                   or account.get("kernel_last_session_id") or "")
+    if sid_lama:
+        session = retrieve(api_key, sid_lama, account)
+        if session is not None:
+            url = buat_url(api_key, session.get("id") or sid_lama)
+            if url:
+                ok = False
+                try:
+                    ok = bool(navigasi(session))
+                except Exception:
+                    ok = False
+                return {"session_id": session.get("id") or sid_lama,
+                        "live_view_url": url, "reused": True,
+                        "sessions_created": 0,
+                        "info": ("" if ok else
+                                 "Browser belum diarahkan otomatis "
+                                 "ke halaman login; buka "
+                                 "instagram.com/accounts/login di "
+                                 "tab Live View.")}
+            # Live View control tidak bisa dibuat (session lama
+            # headless): hapus session itu, profil tetap, buat
+            # session headful baru di bawah.
+            if entry is not None:
+                release_pooled(nama, paksa=True)
+            else:
+                release(api_key, sid_lama)
+    if entry is not None and not entry.get("sudah_lepas"):
+        release_pooled(nama, paksa=True)
+    session = create(api_key, account, settings, manual_login=True)
+    url = buat_url(api_key, session.get("id") or "") \
+        or session.get("live_view_url") or ""
+    if not url:
+        raise KernelError(
+            "Kernel tidak memberi URL Live View untuk session "
+            "manual ini — coba lagi")
+    return {"session_id": session.get("id") or "",
+            "live_view_url": url, "reused": False,
+            "sessions_created": 1 if session.get("_created", True)
+            else 0, "info": ""}
+
+
+def create_session(api_key, account, settings, manual_login=False):
     if not api_key:
         raise KernelError("API key Kernel belum diisi di Setting "
                           "(kotak <<< ISI API KEY KERNEL DI SINI >>>)")
@@ -284,16 +429,20 @@ def create_session(api_key, account, settings):
         raise KernelError("proxy nyala tapi belum lengkap: "
                          + ", ".join(kurang)
                          + " — lengkapi atau matikan proxy di Setting")
-    if not ig_cookies(account):
+    if not ig_cookies(account) and not manual_login \
+            and not account.get("ig_login_manual"):
         raise KernelError("sessionid/full cookie IG kosong — cookie "
-                         "IG tidak bisa di-inject, browser tidak dibuat")
+                         "IG tidak bisa di-inject, browser tidak dibuat. "
+                         "Pakai LOGIN IG MANUAL di kartu akun.")
     nama_profile = kernel_profile_name(account)
     proxy_id = (_pastikan_proxy_custom(api_key, settings)
                 if settings.get("proxy_on") else "")
     _pastikan_profile(api_key, nama_profile)
     for percobaan in range(2):
-        body = kernel_payload(account, settings, api_key,
-                              proxy_id=proxy_id)
+        body = kernel_payload(
+            account, settings, api_key, proxy_id=proxy_id,
+            headful=manual_login,
+            start_url=IG_LOGIN_URL if manual_login else "")
         if settings.get("proxy_on") and not body.get("proxy", {}).get("id"):
             raise KernelError(
                 "proxy nyala tapi proxy custom Kernel kosong — "
@@ -526,6 +675,22 @@ def disconnect_pooled(nama):
             entry["terakhir"] = time.time()
         finally:
             entry["lock"].release()
+    return True
+
+
+def lupakan_pooled(nama):
+    """Buang entry pool akun ini TANPA DELETE session (session
+    sudah dihapus terverifikasi oleh pemanggil). CDP ditutup."""
+    with _POOL_LOCK:
+        entry = _POOL.pop(nama, None)
+    if not entry:
+        return False
+    entry["sudah_lepas"] = True
+    _di_thread_entry(entry, lambda: _tutup_browser(entry),
+                     tunggu_detik=10)
+    ex = entry.get("executor")
+    if ex is not None:
+        ex.shutdown(wait=False)
     return True
 
 
