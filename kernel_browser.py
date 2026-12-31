@@ -362,23 +362,103 @@ def _hapus_cookie_ig(context, page):
     return len(target)
 
 
+IG_ORIGINS = ("https://www.instagram.com",
+              "https://instagram.com")
+# Skema CDP Storage.clearDataForOrigin: storageTypes daftar
+# dipisah koma dari enum StorageType.
+IG_STORAGE_TYPES = ("cookies,local_storage,session_storage,"
+                    "cache_storage,indexeddb,service_workers")
+
+
+def _jumlah_cookie_ig(context):
+    """Hitung cookie IG saja (angka, tanpa nama/nilai)."""
+    return sum(1 for c in (context.cookies() or [])
+               if _domain_ig(c.get("domain")))
+
+
+def _bersih_data_ig_menyeluruh(context, page):
+    """Bersihkan data situs Instagram MENYELURUH di session
+    manual akun ini sebelum goto login.
+
+    Clear per cookie yang terlihat context.cookies() terbukti
+    tidak cukup di profil nyata (31 Des 2026: tetap
+    ERR_TOO_MANY_REDIRECTS sesudah clear), jadi sekarang:
+    Storage.clearDataForOrigin kedua origin IG (cookies,
+    local/session storage, cache storage, IndexedDB, service
+    workers) + Network.clearBrowserCookies/Cache + hapus
+    per cookie sisa. Profil Kernel per akun ini khusus akun
+    IG itu dan ini hanya session manualnya, jadi membersihkan
+    seluruh cookie browser manual ini dapat diterima.
+    Return {terhapus, tersisa, gagal} — angka saja, nama/nilai
+    cookie tidak pernah dicatat."""
+    sebelum = _jumlah_cookie_ig(context)
+    gagal = []
+    cdp = None
+    try:
+        cdp = context.new_cdp_session(page)
+    except Exception:
+        gagal.append("cdp")
+    if cdp is not None:
+        try:
+            for origin in IG_ORIGINS:
+                try:
+                    cdp.send("Storage.clearDataForOrigin", {
+                        "origin": origin,
+                        "storageTypes": IG_STORAGE_TYPES})
+                except Exception:
+                    gagal.append("storage")
+            for metode in ("Network.clearBrowserCookies",
+                           "Network.clearBrowserCache"):
+                try:
+                    cdp.send(metode, {})
+                except Exception:
+                    gagal.append(metode)
+        finally:
+            try:
+                cdp.detach()
+            except Exception:
+                pass
+    # Sisa yang masih terlihat: hapus per cookie seperti lama.
+    try:
+        _hapus_cookie_ig(context, page)
+    except Exception:
+        gagal.append("per-cookie")
+    try:
+        tersisa = _jumlah_cookie_ig(context)
+    except Exception:
+        tersisa = -1
+        gagal.append("verifikasi")
+    return {"terhapus": max(0, sebelum - max(tersisa, 0)),
+            "tersisa": tersisa, "gagal": gagal}
+
+
 def _goto_login(page):
     """Goto login IG; False bila consent/redirect loop."""
     page.goto(IG_LOGIN_URL, wait_until="commit",
               timeout=T_GOTO_MS)
     url = str(getattr(page, "url", "") or "")
-    return "/consent/" not in url \
-        and "user_cookie_choice" not in url
+    if "/consent/" in url or "user_cookie_choice" in url:
+        return False
+    # Halaman error Chrome redirect loop: URL bisa tetap
+    # terlihat biasa, jadi cek isi halamannya juga.
+    try:
+        isi = str(page.content() or "")
+    except Exception:
+        isi = ""
+    return "ERR_TOO_MANY_REDIRECTS" not in isi \
+        and "redirected you too many times" not in isi
 
 
 def _navigasi_login(session):
-    """Bersihkan cookie IG lama lalu arahkan ke login IG.
+    """Bersihkan data IG lama menyeluruh, arahkan ke login IG.
 
-    Return {ok, info}. Cookie dibersihkan SEBELUM goto supaya
-    consent redirect loop hilang. Gagal clear / goto tetap
-    membuka Live View dengan pesan jujur di info. Redirect
-    loop sesudah goto pertama: clear + goto sekali lagi saja,
-    tidak loop tanpa batas."""
+    Return {ok, info}. Urutan: about:blank, bersih-bersih
+    menyeluruh (Storage.clearDataForOrigin + clearBrowser
+    Cookies/Cache + per cookie), verifikasi sisa cookie IG,
+    baru goto login. Info menyertakan angka terhapus/tersisa
+    (tanpa nama/nilai cookie). Gagal clear / goto tetap
+    membuka Live View dengan pesan jujur. Redirect loop
+    sesudah goto pertama: bersih + goto sekali lagi saja."""
     info = []
     try:
         from playwright.sync_api import sync_playwright
@@ -391,31 +471,52 @@ def _navigasi_login(session):
                            else browser.new_context())
                 page = (context.pages[0] if context.pages
                         else context.new_page())
+                bersih = {"terhapus": 0, "tersisa": -1,
+                          "gagal": []}
                 for percobaan in range(2):
+                    # Urutan: about:blank dulu, bersih-bersih
+                    # menyeluruh, verifikasi sisa, baru goto.
                     try:
-                        _hapus_cookie_ig(context, page)
+                        page.goto("about:blank",
+                                  wait_until="commit",
+                                  timeout=T_GOTO_MS)
                     except Exception:
-                        if not info:
-                            info.append(
-                                "Cookie Instagram lama gagal "
-                                "dibersihkan; bila halaman kena "
-                                "redirect loop, tap Reload di "
-                                "Live View atau SELESAI LOGIN & "
-                                "TUTUP BROWSER lalu LOGIN IG "
-                                "MANUAL lagi.")
+                        pass
+                    try:
+                        bersih = _bersih_data_ig_menyeluruh(
+                            context, page)
+                    except Exception:
+                        bersih = {"terhapus": 0, "tersisa": -1,
+                                  "gagal": ["total"]}
                     try:
                         if _goto_login(page):
+                            info.append(
+                                "Data Instagram lama dibersihkan: "
+                                f"{bersih['terhapus']} cookie IG "
+                                f"terhapus, {bersih['tersisa']} "
+                                "tersisa.")
+                            if bersih["gagal"]:
+                                info.append(
+                                    "Sebagian bersih-bersih gagal "
+                                    f"({', '.join(bersih['gagal'])}); "
+                                    "bila halaman kena redirect "
+                                    "loop, SELESAI LOGIN & TUTUP "
+                                    "BROWSER lalu LOGIN IG MANUAL "
+                                    "lagi.")
                             return {"ok": True,
                                     "info": " ".join(info)}
                     except Exception:
                         pass
-                    # consent/redirect loop: ulangi clear+goto
-                    # satu kali lagi (percobaan kedua), lalu stop.
+                    # consent/redirect loop: ulangi bersih
+                    # menyeluruh + goto satu kali lagi, lalu stop.
                 info.append(
                     "Halaman login Instagram masih kena redirect "
-                    "loop sesudah cookie dibersihkan dan dicoba "
-                    "lagi sekali; tap Reload di Live View, atau "
-                    "tutup browser lalu LOGIN IG MANUAL lagi.")
+                    "loop sesudah data dibersihkan menyeluruh "
+                    "dan dicoba lagi sekali "
+                    f"({bersih['terhapus']} cookie IG terhapus, "
+                    f"{bersih['tersisa']} tersisa); tap Reload "
+                    "di Live View, atau tutup browser lalu "
+                    "LOGIN IG MANUAL lagi.")
                 return {"ok": False, "info": " ".join(info)}
             finally:
                 try:

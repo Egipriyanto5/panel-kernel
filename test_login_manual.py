@@ -259,9 +259,24 @@ urutan = []
 
 
 class CdpPalsu:
+    def __init__(self, konteks):
+        self.konteks = konteks
+
     def send(self, metode, params):
-        urutan.append(("hapus", metode, params["name"],
-                       params["domain"]))
+        params = params or {}
+        urutan.append(("cdp", metode,
+                       params.get("origin") or params.get("name"),
+                       params.get("domain") or
+                       params.get("storageTypes")))
+        if self.konteks.gagal:
+            raise RuntimeError("cdp gagal")
+        if metode == "Network.deleteCookies":
+            self.konteks._cookies = [
+                c for c in self.konteks._cookies
+                if not (c["name"] == params["name"]
+                        and c.get("domain") == params["domain"])]
+        elif metode == "Network.clearBrowserCookies":
+            self.konteks._cookies = []
 
     def detach(self):
         pass
@@ -273,6 +288,9 @@ class HalamanPalsu:
     def goto(self, url, wait_until=None, timeout=None):
         urutan.append(("goto", url))
         self.url = url
+
+    def content(self):
+        return "<html>login</html>"
 
 
 class KonteksPalsu:
@@ -286,12 +304,16 @@ class KonteksPalsu:
     def new_cdp_session(self, page):
         if self.gagal:
             raise RuntimeError("cdp gagal")
-        return CdpPalsu()
+        return CdpPalsu(self)
 
     def clear_cookies(self, name=None, domain=None, path=None):
         if self.gagal:
             raise RuntimeError("clear gagal")
         urutan.append(("hapus", "clear_cookies", name, domain))
+        self._cookies = [
+            c for c in self._cookies
+            if not (c["name"] == name
+                    and c.get("domain") == domain)]
 
 
 ctx = KonteksPalsu([
@@ -303,7 +325,31 @@ ctx = KonteksPalsu([
 n = kb._hapus_cookie_ig(ctx, ctx.pages[0])
 cek("clear hanya cookie instagram.com + subdomain",
     n == 2 and [u[2] for u in urutan] == ["sessionid", "ig_did"]
-    and all(u[1] == "Network.deleteCookies" for u in urutan))
+    and all(u[1] == "Network.deleteCookies" for u in urutan)
+    and kb._jumlah_cookie_ig(ctx) == 0
+    and len(ctx.cookies()) == 2)
+
+# Bersih menyeluruh: clearDataForOrigin kedua origin +
+# clearBrowserCookies/Cache, verifikasi sisa IG = 0.
+urutan.clear()
+ctx3 = KonteksPalsu([
+    {"name": "sessionid", "domain": ".instagram.com",
+     "path": "/"},
+    {"name": "lain", "domain": ".pr.social", "path": "/"}])
+bersih = kb._bersih_data_ig_menyeluruh(ctx3, ctx3.pages[0])
+metode = [u[1] for u in urutan if u[0] == "cdp"]
+origin = [u[2] for u in urutan
+          if u[1] == "Storage.clearDataForOrigin"]
+cek("bersih menyeluruh: kedua origin + clearBrowser + sisa 0",
+    origin == ["https://www.instagram.com",
+               "https://instagram.com"]
+    and "Network.clearBrowserCookies" in metode
+    and "Network.clearBrowserCache" in metode
+    and bersih["tersisa"] == 0 and bersih["terhapus"] == 1
+    and not bersih["gagal"]
+    and all("cookies" in u[3] and "service_workers" in u[3]
+            for u in urutan
+            if u[1] == "Storage.clearDataForOrigin"))
 
 # _navigasi_login utuh dengan Playwright palsu: urutan
 # hapus cookie dulu, baru goto login.
@@ -336,16 +382,24 @@ asli_modul = sys.modules.get("playwright.sync_api")
 sys.modules["playwright.sync_api"] = modul_palsu
 try:
     hasil_nav = kb._navigasi_login({"websocketUrl": "wss://x"})
-    cek("navigasi manual: clear cookie IG sebelum goto login",
-        hasil_nav["ok"] and urutan[0][0] == "hapus"
-        and urutan[-1] == ("goto", kb.IG_LOGIN_URL))
+    cek("navigasi manual: about:blank, bersih, verifikasi 0, "
+        "baru goto login",
+        hasil_nav["ok"]
+        and urutan[0] == ("goto", "about:blank")
+        and urutan[-1] == ("goto", kb.IG_LOGIN_URL)
+        and "1 cookie IG terhapus, 0 tersisa"
+        in hasil_nav["info"]
+        and kb._jumlah_cookie_ig(ctx2) == 0)
     # Clear gagal total: tetap goto, info jujur, tidak loop.
     urutan.clear()
+    ctx2._cookies = [{"name": "sessionid",
+                      "domain": ".instagram.com", "path": "/"}]
     ctx2.gagal = True
     hasil_nav = kb._navigasi_login({"websocketUrl": "wss://x"})
-    cek("clear gagal: tetap goto login + pesan jujur",
+    cek("clear gagal: tetap goto login + pesan jujur + angka",
         hasil_nav["ok"]
-        and "gagal dibersihkan" in hasil_nav["info"]
+        and "bersih-bersih gagal" in hasil_nav["info"]
+        and "1 tersisa" in hasil_nav["info"]
         and ("goto", kb.IG_LOGIN_URL) in urutan)
     # Consent loop terus: clear+goto maks 2x, lalu berhenti.
     urutan.clear()
@@ -356,10 +410,12 @@ try:
                 "https://www.instagram.com/consent/"
                 "?flow=user_cookie_choice_v2"))
     hasil_nav = kb._navigasi_login({"websocketUrl": "wss://x"})
-    cek("consent loop: coba lagi sekali saja lalu berhenti",
+    cek("consent loop: bersih+goto maks 2x, berhenti + angka",
         not hasil_nav["ok"]
-        and [u for u in urutan if u[0] == "goto"].__len__() == 2
-        and "redirect" in hasil_nav["info"])
+        and [u for u in urutan
+             if u == ("goto", kb.IG_LOGIN_URL)].__len__() == 2
+        and "redirect" in hasil_nav["info"]
+        and "tersisa" in hasil_nav["info"])
 finally:
     if asli_modul is None:
         sys.modules.pop("playwright.sync_api", None)

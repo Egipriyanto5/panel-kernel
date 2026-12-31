@@ -216,6 +216,16 @@ browser manual sudah terbuka — tutup sesudah login. Menutup tab
 Live View saja tidak mengakhiri mode manual. Bila profil/sesi IG
 kedaluwarsa, login manual lagi.
 
+Sebelum halaman login dibuka, data situs Instagram lama di
+session manual akun itu dibersihkan menyeluruh (cookie, local/
+session storage, cache, IndexedDB, service workers kedua origin
+instagram.com, plus seluruh cookie/cache browser manual itu —
+profil Kernel per akun ini memang khusus akun IG tersebut, jadi
+pembersihan ini hanya menyentuh session manual akun itu, bukan
+akun lain). Panel menampilkan berapa cookie IG terhapus/tersisa
+(angka saja). Ini mencegah consent redirect loop
+(`ERR_TOO_MANY_REDIRECTS`) dari data lama profil.
+
 ## Pakai cookie IG: default OFF (login manual saja)
 
 Sejak 31 Des 2026 setting **Pakai cookie IG** di Setting →
